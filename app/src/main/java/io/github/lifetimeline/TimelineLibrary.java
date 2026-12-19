@@ -34,10 +34,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
 
 final class TimelineLibrary {
     private static final long SOURCE_LIMIT = 16L * 1024 * 1024;
+    private static final Pattern WHATSAPP_NAME = Pattern.compile("(?i)(?:^|[_-])WA\\d{3,}(?:[.~_-]|$)");
     private static final Set<String> EXIF_IMAGES = Set.of(
             "image/jpeg", "image/heic", "image/heif", "image/tiff", "image/x-adobe-dng", "image/webp");
     private static final String[][] EXIF_DATES = {
@@ -47,9 +49,10 @@ final class TimelineLibrary {
     };
 
     record Media(String id, String name, Uri uri, String mime, boolean video, boolean converted,
-                 long timestamp, long length, String phonePath) {
+                 long timestamp, long length, String phonePath, String folder, boolean whatsapp) {
         JSONObject json() {
-            return object("id", id, "name", name, "video", video, "converted", converted);
+            return object("id", id, "name", name, "video", video, "converted", converted,
+                    "folder", folder, "whatsapp", whatsapp);
         }
     }
 
@@ -96,6 +99,19 @@ final class TimelineLibrary {
         final List<String> journal = new ArrayList<>();
         final List<Walk> routes = new ArrayList<>();
 
+        JSONArray photoFolders() {
+            Map<String, int[]> folders = new TreeMap<>();
+            for (Media item : photos) {
+                int[] counts = folders.computeIfAbsent(item.folder(), ignored -> new int[2]);
+                counts[0]++;
+                if (item.whatsapp()) counts[1]++;
+            }
+            JSONArray result = new JSONArray();
+            folders.forEach((folder, counts) -> result.put(object("folder", folder,
+                    "count", counts[0], "whatsapp", counts[1])));
+            return result;
+        }
+
         JSONObject json() {
             return object("photos", new JSONArray(photos.stream().map(Media::json).collect(java.util.stream.Collectors.toList())),
                     "journal", new JSONArray(journal),
@@ -116,7 +132,8 @@ final class TimelineLibrary {
     JSONObject summary() {
         JSONArray rows = new JSONArray();
         days.forEach((date, day) -> rows.put(object("date", date.toString(),
-                "photos", day.photos.size(), "journal", day.journal.size(), "routes", day.routes.size())));
+                "photos", day.photos.size(), "photo_folders", day.photoFolders(),
+                "journal", day.journal.size(), "routes", day.routes.size())));
         return object("days", rows, "media", media.size(), "routes", walks.size(),
                 "journals", days.values().stream().mapToInt(day -> day.journal.size()).sum(),
                 "undated", new JSONArray(undated.stream().map(Walk::link).collect(java.util.stream.Collectors.toList())),
@@ -198,7 +215,7 @@ final class TimelineLibrary {
     }
 
     private void readMedia(ContentResolver resolver, Uri collection, boolean video) {
-        String[] columns = {"_id", "_display_name", "mime_type", "datetaken", "date_modified", "_size", "volume_name", "_data"};
+        String[] columns = {"_id", "_display_name", "mime_type", "datetaken", "date_modified", "_size", "volume_name", "_data", "relative_path"};
         String filter = "is_pending = 0 AND is_trashed = 0";
         ZoneId zone = ZoneId.systemDefault();
         try (var cursor = resolver.query(collection, columns, filter, null,
@@ -220,7 +237,12 @@ final class TimelineLibrary {
                 if (timestamp == 0) continue;
                 boolean converted = !video && !List.of("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif").contains(mime);
                 String id = (video ? "v" : "p") + volume + "-" + row + "-" + modified;
-                Media item = new Media(id, name, uri, mime, video, converted, timestamp, length, cursor.getString(7));
+                String relative = cursor.getString(8);
+                String root = volume.equals(MediaStore.VOLUME_EXTERNAL_PRIMARY) ? "Phone" : volume;
+                String folder = relative == null || relative.isEmpty() ? root : root + "/" + relative.replaceFirst("/+$", "");
+                boolean whatsapp = whatsappFolder(folder) || WHATSAPP_NAME.matcher(name).find();
+                Media item = new Media(id, name, uri, mime, video, converted, timestamp, length,
+                        cursor.getString(7), folder, whatsapp);
                 media.put(id, item);
                 day(Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()).photos.add(item);
             }
@@ -228,6 +250,13 @@ final class TimelineLibrary {
         for (Day day : days.values()) {
             day.photos.sort(Comparator.comparingLong(Media::timestamp).reversed().thenComparing(Media::id));
         }
+    }
+
+    private static boolean whatsappFolder(String folder) {
+        for (String part : folder.toLowerCase(java.util.Locale.ROOT).split("/")) {
+            if (part.equals("whatsapp") || part.startsWith("whatsapp ") || part.startsWith("com.whatsapp")) return true;
+        }
+        return false;
     }
 
     private void loadDesktop(Path desktop) throws IOException {
