@@ -2,7 +2,7 @@
 
 The Android app uses the Life Timeline layout for on-device photos and videos, journal entries and walking routes. The optional Life Timeline desktop USB sync mirrors the desktop journal and walks into Android’s app-specific storage. While that copy exists, Journal and Walks use it and continue working offline. The phone automatically rereads it when the desktop replaces it. With desktop USB sync configured, the Android app also prepares a media index in its app-specific storage so the desktop can import a configured range of older photos and videos over USB.
 
-As you scroll in **Timeline**, a vertical scrollbar appears and previews the active month. Drag it to jump to another month. More months load automatically. Use **Photo folders** to control which folders appear. WhatsApp media is hidden by default.
+In **Timeline**, the vertical scrollbar appears as you scroll or hover over its track and previews the active month. Drag it to jump to another month. More months load automatically. Use **Photo folders** to control which folders appear. WhatsApp media is hidden by default.
 
 Use **Library sources** to grant photo and video access. The gallery reads all local albums Android allows it to see, including restored and downloaded media. It uses Android’s capture date when available, then a recognizable date in the filename or embedded photo metadata, then the file’s modification time. A phone without a desktop mirror can also import a dated plain-text journal, or import Location Tracker `.walk` and `.walk2`, GPX or KML files. Imports are copied into private app storage.
 
