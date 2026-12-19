@@ -177,6 +177,17 @@ public final class MainActivity extends Activity {
             runOnUiThread(MainActivity.this::sources);
         }
 
+        @JavascriptInterface public void playVideo(String id) {
+            runOnUiThread(() -> {
+                TimelineLibrary snapshot = library;
+                var media = snapshot == null ? null : snapshot.media.get(id);
+                if (media == null || !media.video()) return;
+                startActivity(new Intent(MainActivity.this, VideoPlayerActivity.class)
+                        .setDataAndType(media.uri(), media.mime())
+                        .putExtra(Intent.EXTRA_TITLE, media.name()));
+            });
+        }
+
         @JavascriptInterface public void download(String url) {
             runOnUiThread(() -> prepareDownload(Uri.parse(url)));
         }

@@ -113,7 +113,10 @@ dialog::backdrop { background: #131d17a6; }
 .stage button { background: transparent; color: inherit; padding: 0 11px; border: 0; font-size: 2.4rem; }
 .stage button:disabled { visibility: hidden; }
 #media-display { text-align: center; min-height: 35vh; display: grid; place-items: center; }
-#media-display img, #media-display video { display: block; max-width: 100%; max-height: 72vh; }
+#media-display img { display: block; max-width: 100%; max-height: 72vh; }
+.video-cover { display: grid; justify-items: center; gap: 8px; max-width: 100%; padding: 8px; color: var(--green); background: var(--active); border: 0; border-radius: 6px; }
+.video-cover img { border-radius: 4px; }
+.video-cover img[hidden] { display: none; }
 #viewer-links { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
 @media (max-width: 720px) {
   body { display: block; }

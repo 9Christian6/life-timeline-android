@@ -11,3 +11,5 @@ Walk previews load OpenStreetMap tiles when available. Photos, journal text and 
 Open this directory in Android Studio with JDK 17 or newer and Android SDK 34. The standard debug build is `./gradlew :app:assembleDebug`. Install only an APK signed by a key you trust.
 
 For the local release build, run `./package-release.sh` with a full JDK and Android SDK build-tools 36 installed. It keeps the release signing key outside the project in `~/.local/share/life-timeline/android-signing/` and writes the signed APK to `app/build/outputs/apk/release/LifeTimeline.apk`. Keep that key to sign updates to the installed app.
+
+Videos open in the native Android player from their original on-device files. The gallery keeps its place when the player is closed.

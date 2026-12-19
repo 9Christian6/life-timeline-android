@@ -338,6 +338,8 @@ function openMedia(date, data, index) {
   selection = { date, data, index };
   if (!viewer.open) viewer.showModal();
   showMedia();
+  const item = data.photos[index];
+  if (item.video) AndroidTimeline.playVideo(item.id);
 }
 
 function mediaSource(media) {
@@ -351,22 +353,27 @@ function showMedia() {
   const original = byId('media-original');
   original.href = '/media/' + item.id;
   original.download = item.name;
-  const media = element(item.video ? 'video' : 'img');
-  if (item.video) {
-    media.controls = true;
-    media.preload = 'metadata';
-    media.poster = '/thumb/' + item.id;
-  } else {
-    media.alt = item.name;
-  }
-  media.src = mediaSource(item);
   const display = byId('media-display');
-  media.addEventListener('error', () => {
-    if (media.parentElement === display) {
-      display.replaceChildren(element('p', 'This file could not be displayed. Use Original to open it separately.'));
-    }
-  });
-  display.replaceChildren(media);
+  if (item.video) {
+    const play = element('button', '', 'video-cover');
+    const poster = element('img');
+    poster.alt = '';
+    poster.src = '/thumb/' + item.id;
+    poster.addEventListener('error', () => { poster.hidden = true; });
+    play.append(poster, element('span', 'Play video'));
+    play.addEventListener('click', () => AndroidTimeline.playVideo(item.id));
+    display.replaceChildren(play);
+  } else {
+    const photo = element('img');
+    photo.alt = item.name;
+    photo.addEventListener('error', () => {
+      if (photo.parentElement === display) {
+        display.replaceChildren(element('p', 'This file could not be displayed. Use Original to open it separately.'));
+      }
+    });
+    photo.src = mediaSource(item);
+    display.replaceChildren(photo);
+  }
   byId('previous').disabled = index === 0;
   byId('next').disabled = index === data.photos.length - 1;
   const links = [];
