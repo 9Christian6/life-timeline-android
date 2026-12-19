@@ -14,6 +14,6 @@ For the local release build, run `./package-release.sh` with a full JDK and Andr
 
 Walks recorded on the same day appear together on one map, with a different color for each walk. The legend opens individual routes.
 
-A day with multiple walks opens a shared map with a separate color for each walk. Use the legend to open an individual walk.
+A day with multiple walks opens a shared map with a separate color for each walk. Scroll over the map to zoom. Select a route on the map or in the legend to focus it, and use **Show all walks** to return to the overview. **Details** opens an individual walk and its download.
 
 Videos open in the native Android player from their original on-device files. The gallery keeps its place when the player is closed.
