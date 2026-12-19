@@ -1,8 +1,8 @@
 # Life Timeline for Android
 
-The Android app uses the Life Timeline layout for camera photos and videos, journal entries and walking routes. The optional Life Timeline desktop USB sync mirrors the desktop journal and walks into Android’s app-specific storage. While that copy exists, Journal and Walks use it and continue working offline. The phone automatically rereads it when the desktop replaces it.
+The Android app uses the Life Timeline layout for on-device photos and videos, journal entries and walking routes. The optional Life Timeline desktop USB sync mirrors the desktop journal and walks into Android’s app-specific storage. While that copy exists, Journal and Walks use it and continue working offline. The phone automatically rereads it when the desktop replaces it. With desktop USB sync configured, the Android app also prepares a media index in its app-specific storage so the desktop can import a configured range of older photos and videos over USB.
 
-Use **Library sources** to grant camera-media access. A phone without a desktop mirror can also import a dated plain-text journal, or import Location Tracker `.walk` and `.walk2`, GPX or KML files. Imports are copied into private app storage.
+Use **Library sources** to grant photo and video access. The gallery reads all local albums Android allows it to see, including restored and downloaded media. It uses Android’s capture date when available, then a recognizable date in the filename or embedded photo metadata, then the file’s modification time. A phone without a desktop mirror can also import a dated plain-text journal, or import Location Tracker `.walk` and `.walk2`, GPX or KML files. Imports are copied into private app storage.
 
 Walk previews load OpenStreetMap tiles when available. Photos, journal text and the route overlay are read or drawn locally. Android blocks access to Location Tracker's private directory, so select route files previously copied from it. The desktop Life Timeline importer can copy those files from a USB-connected phone running a debuggable Location Tracker build.
 

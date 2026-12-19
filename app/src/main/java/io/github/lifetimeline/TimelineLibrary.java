@@ -2,10 +2,10 @@ package io.github.lifetimeline;
 
 import android.Manifest;
 import android.content.ContentResolver;
-import android.content.ContentUris;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
@@ -21,6 +21,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -30,14 +32,22 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.zip.ZipFile;
 
 final class TimelineLibrary {
     private static final long SOURCE_LIMIT = 16L * 1024 * 1024;
+    private static final Set<String> EXIF_IMAGES = Set.of(
+            "image/jpeg", "image/heic", "image/heif", "image/tiff", "image/x-adobe-dng", "image/webp");
+    private static final String[][] EXIF_DATES = {
+            {"DateTimeOriginal", "OffsetTimeOriginal"},
+            {"DateTimeDigitized", "OffsetTimeDigitized"},
+            {"DateTime", "OffsetTime"},
+    };
 
     record Media(String id, String name, Uri uri, String mime, boolean video, boolean converted,
-                 long timestamp, long length) {
+                 long timestamp, long length, String phonePath) {
         JSONObject json() {
             return object("id", id, "name", name, "video", video, "converted", converted);
         }
@@ -129,15 +139,29 @@ final class TimelineLibrary {
                 result.readMedia(context.getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false);
                 result.readMedia(context.getContentResolver(), MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true);
             } catch (RuntimeException error) {
-                result.warnings.add("Some camera media could not be read.");
+                result.warnings.add("Some photos or videos could not be read.");
+            }
+            if (Build.VERSION.SDK_INT >= 34
+                    && context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                        == PackageManager.PERMISSION_GRANTED
+                    && (context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)
+                        != PackageManager.PERMISSION_GRANTED
+                        || context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
+                        != PackageManager.PERMISSION_GRANTED)) {
+                result.warnings.add("Photo or video access is limited to selected items. Use Library sources to change access.");
             }
         } else {
-            result.warnings.add("Use Library sources to allow access to camera photos and videos.");
+            result.warnings.add("Use Library sources to allow access to photos and videos.");
         }
 
         if (desktop != null && Files.isRegularFile(desktop)) {
             try {
                 result.loadDesktop(desktop);
+                try {
+                    result.writeMediaIndex(desktop.getParent());
+                } catch (IOException | RuntimeException error) {
+                    result.warnings.add("Could not prepare the photo index for desktop USB import.");
+                }
                 return result;
             } catch (IOException error) {
                 result.warnings.add("The desktop copy could not be read. Reconnect USB to sync it again.");
@@ -174,9 +198,10 @@ final class TimelineLibrary {
     }
 
     private void readMedia(ContentResolver resolver, Uri collection, boolean video) {
-        String[] columns = {"_id", "_display_name", "mime_type", "datetaken", "date_modified", "_size"};
-        String filter = "relative_path LIKE ? AND is_pending = 0 AND is_trashed = 0";
-        try (var cursor = resolver.query(collection, columns, filter, new String[]{"DCIM/Camera/%"},
+        String[] columns = {"_id", "_display_name", "mime_type", "datetaken", "date_modified", "_size", "volume_name", "_data"};
+        String filter = "is_pending = 0 AND is_trashed = 0";
+        ZoneId zone = ZoneId.systemDefault();
+        try (var cursor = resolver.query(collection, columns, filter, null,
                 "datetaken DESC, date_modified DESC, _id DESC")) {
             if (cursor == null) return;
             while (cursor.moveToNext()) {
@@ -184,16 +209,20 @@ final class TimelineLibrary {
                 String name = cursor.getString(1);
                 String mime = cursor.getString(2);
                 if (name == null || mime == null) continue;
-                long timestamp = cursor.getLong(3);
-                if (timestamp <= 0) timestamp = cursor.getLong(4) * 1000;
-                if (timestamp <= 0) continue;
+                long modified = cursor.getLong(4);
                 long length = cursor.getLong(5);
+                String volume = cursor.getString(6);
+                if (volume == null) volume = MediaStore.VOLUME_EXTERNAL;
+                Uri uri = video ? MediaStore.Video.Media.getContentUri(volume, row)
+                        : MediaStore.Images.Media.getContentUri(volume, row);
+                long timestamp = MediaDates.captured(cursor.getLong(3), name, modified * 1000, zone,
+                        () -> EXIF_IMAGES.contains(mime) ? embeddedDate(resolver, uri, zone) : 0);
+                if (timestamp == 0) continue;
                 boolean converted = !video && !List.of("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif").contains(mime);
-                String id = (video ? "v" : "p") + row + "-" + cursor.getLong(4);
-                Media item = new Media(id, name, ContentUris.withAppendedId(collection, row), mime, video, converted,
-                        timestamp, length);
+                String id = (video ? "v" : "p") + volume + "-" + row + "-" + modified;
+                Media item = new Media(id, name, uri, mime, video, converted, timestamp, length, cursor.getString(7));
                 media.put(id, item);
-                day(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()).photos.add(item);
+                day(Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()).photos.add(item);
             }
         }
         for (Day day : days.values()) {
@@ -226,6 +255,41 @@ final class TimelineLibrary {
         for (var entry : TrackFiles.journal(new String(contents, StandardCharsets.UTF_8))) {
             day(entry.date()).journal.add(entry.text());
         }
+    }
+
+    private void writeMediaIndex(Path directory) throws IOException {
+        JSONArray rows = new JSONArray();
+        for (Media item : media.values()) {
+            if (item.phonePath() != null && item.length() > 0) {
+                rows.put(object("path", item.phonePath(), "date", Instant.ofEpochMilli(item.timestamp())
+                        .atZone(ZoneId.systemDefault()).toLocalDate().toString(),
+                        "captured", item.timestamp(), "length", item.length()));
+            }
+        }
+        Path staging = Files.createTempFile(directory, ".media-index-", ".tmp");
+        try {
+            Files.write(staging, rows.toString().getBytes(StandardCharsets.UTF_8));
+            Files.setPosixFilePermissions(staging, Set.of(PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE, PosixFilePermission.GROUP_READ));
+            Files.move(staging, directory.resolve("media-index.json"), StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(staging);
+        }
+    }
+
+    private static long embeddedDate(ContentResolver resolver, Uri uri, ZoneId zone) {
+        try (InputStream input = resolver.openInputStream(uri)) {
+            if (input == null) return 0;
+            ExifInterface exif = new ExifInterface(input);
+            for (String[] tags : EXIF_DATES) {
+                long timestamp = MediaDates.exif(exif.getAttribute(tags[0]), exif.getAttribute(tags[1]), zone);
+                if (timestamp != 0) return timestamp;
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            // A missing or unreadable EXIF block leaves the file modification date available.
+        }
+        return 0;
     }
 
     private void addRoute(Path file) {
