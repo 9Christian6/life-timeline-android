@@ -9,6 +9,8 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -26,6 +28,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
+import java.util.Objects;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -49,14 +53,30 @@ public final class MainActivity extends Activity {
     private WebView web;
     private Path journal;
     private Path walks;
+    private Path desktop;
+    private FileTime desktopVersion;
+    private final Handler updates = new Handler(Looper.getMainLooper());
+    private final Runnable checkDesktop = new Runnable() {
+        @Override public void run() {
+            FileTime current = mirrorVersion();
+            if (!Objects.equals(current, desktopVersion)) {
+                desktopVersion = current;
+                refresh();
+            }
+            updates.postDelayed(this, 3000);
+        }
+    };
     private Download pendingDownload;
 
-    record Download(String name, String mime, Uri uri, Path path) {}
+    record Download(String name, String mime, Uri uri, TimelineLibrary.Walk walk) {}
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         journal = getFilesDir().toPath().resolve("journal.txt");
         walks = getFilesDir().toPath().resolve("routes");
+        var external = getExternalFilesDir(null);
+        desktop = external == null ? null : external.toPath().resolve("desktop-library.zip");
+        desktopVersion = mirrorVersion();
         web = new WebView(this);
         web.setBackgroundColor(0xfffcfaf6);
         web.getSettings().setJavaScriptEnabled(true);
@@ -111,6 +131,25 @@ public final class MainActivity extends Activity {
         });
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        updates.post(checkDesktop);
+    }
+
+    @Override protected void onPause() {
+        updates.removeCallbacks(checkDesktop);
+        super.onPause();
+    }
+
+    private FileTime mirrorVersion() {
+        if (desktop == null) return null;
+        try {
+            return Files.getLastModifiedTime(desktop);
+        } catch (IOException error) {
+            return null;
+        }
+    }
+
     @Override protected void onDestroy() {
         worker.shutdownNow();
         web.removeJavascriptInterface("AndroidTimeline");
@@ -127,7 +166,7 @@ public final class MainActivity extends Activity {
     }
 
     private void scan() {
-        library = TimelineLibrary.scan(this, journal, walks);
+        library = TimelineLibrary.scan(this, journal, walks, desktop);
         runOnUiThread(() -> {
             if (!isDestroyed()) web.evaluateJavascript("window.refreshTimeline?.()", null);
         });
@@ -274,8 +313,8 @@ public final class MainActivity extends Activity {
             if (media != null) file = new Download(media.name(), media.mime(), media.uri(), null);
         } else if (path.startsWith("/route-file/")) {
             var route = library.walks.get(url.getLastPathSegment());
-            if (route != null) file = new Download(route.file().getFileName().toString(),
-                    "application/octet-stream", null, route.file());
+            if (route != null) file = new Download(route.filename(),
+                    "application/octet-stream", null, route);
         }
         if (file == null) return;
         pendingDownload = file;
@@ -285,7 +324,7 @@ public final class MainActivity extends Activity {
     }
 
     private void save(Download file, Uri destination) {
-        try (var source = file.path() == null ? getContentResolver().openInputStream(file.uri()) : Files.newInputStream(file.path());
+        try (var source = file.walk() == null ? getContentResolver().openInputStream(file.uri()) : file.walk().open();
              var target = getContentResolver().openOutputStream(destination)) {
             if (source == null || target == null) throw new FileNotFoundException();
             source.transferTo(target);
@@ -321,7 +360,7 @@ public final class MainActivity extends Activity {
         }
         if (path.startsWith("/route-file/")) {
             var route = snapshot.walks.get(id);
-            return route == null ? missing() : reply(200, "OK", "application/octet-stream", Map.of(), Files.newInputStream(route.file()));
+            return route == null ? missing() : reply(200, "OK", "application/octet-stream", Map.of(), route.open());
         }
 
         var media = snapshot.media.get(id);

@@ -79,8 +79,8 @@ function renderView() {
     number.toLocaleString() + ' ' + (number === 1 ? one : plural)
   ).join(' · ');
   const messages = [...library.warnings];
-  if (currentView === 'walks' && !library.routes) messages.push('Use Library sources to import Location Tracker, GPX, or KML files.');
-  if (!days.length && currentView === 'journal') messages.push('Use Library sources to import your journal file.');
+  if (currentView === 'walks' && !library.routes) messages.push('Connect to the desktop over USB to sync walks. You can also import files from Library sources.');
+  if (!days.length && currentView === 'journal') messages.push('Connect to the desktop over USB to sync the journal. You can also import a file from Library sources.');
   if (!days.length && currentView !== 'journal' && currentView !== 'walks') messages.push('No entries in this view.');
   byId('status').textContent = messages.join('\n');
   byId('status').hidden = !messages.length;

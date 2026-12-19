@@ -15,7 +15,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,11 +25,13 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.zip.ZipFile;
 
 final class TimelineLibrary {
     private static final long SOURCE_LIMIT = 16L * 1024 * 1024;
@@ -39,7 +43,28 @@ final class TimelineLibrary {
         }
     }
 
-    record Walk(String id, Path file, TrackFiles.Route route) {
+    record Walk(String id, String filename, Path file, String member, TrackFiles.Route route) {
+        InputStream open() throws IOException {
+            if (member == null) return Files.newInputStream(file);
+            ZipFile archive = new ZipFile(file.toFile());
+            try {
+                var entry = archive.getEntry(member);
+                if (entry == null) throw new IOException("Walk file is no longer available");
+                return new FilterInputStream(archive.getInputStream(entry)) {
+                    @Override public void close() throws IOException {
+                        try {
+                            super.close();
+                        } finally {
+                            archive.close();
+                        }
+                    }
+                };
+            } catch (IOException | RuntimeException error) {
+                archive.close();
+                throw error;
+            }
+        }
+
         JSONObject link() {
             return object("id", id, "name", route.name());
         }
@@ -51,7 +76,7 @@ final class TimelineLibrary {
                 for (double[] point : segment) points.put(new JSONArray(List.of(point[0], point[1])));
                 segments.put(points);
             }
-            return object("id", id, "name", route.name(), "filename", file.getFileName().toString(),
+            return object("id", id, "name", route.name(), "filename", filename,
                     "segments", segments);
         }
     }
@@ -97,7 +122,7 @@ final class TimelineLibrary {
         }
     }
 
-    static TimelineLibrary scan(Context context, Path journal, Path routes) {
+    static TimelineLibrary scan(Context context, Path journal, Path routes, Path desktop) {
         TimelineLibrary result = new TimelineLibrary();
         if (hasPhotoAccess(context)) {
             try {
@@ -110,10 +135,18 @@ final class TimelineLibrary {
             result.warnings.add("Use Library sources to allow access to camera photos and videos.");
         }
 
-        if (Files.isRegularFile(journal)) {
+        if (desktop != null && Files.isRegularFile(desktop)) {
             try {
-                String text = new String(readSource(journal), StandardCharsets.UTF_8);
-                for (var entry : TrackFiles.journal(text)) result.day(entry.date()).journal.add(entry.text());
+                result.loadDesktop(desktop);
+                return result;
+            } catch (IOException error) {
+                result.warnings.add("The desktop copy could not be read. Reconnect USB to sync it again.");
+            }
+        }
+
+        if (Files.isRegularFile(journal)) {
+            try (InputStream input = Files.newInputStream(journal)) {
+                result.addJournal(readSource(input));
             } catch (IOException error) {
                 result.warnings.add("The imported journal could not be read.");
             }
@@ -168,25 +201,64 @@ final class TimelineLibrary {
         }
     }
 
+    private void loadDesktop(Path desktop) throws IOException {
+        try (ZipFile archive = new ZipFile(desktop.toFile())) {
+            var journal = archive.getEntry("journal.txt");
+            if (journal == null) throw new IOException("No journal in the desktop copy");
+            try (InputStream input = archive.getInputStream(journal)) {
+                addJournal(readSource(input));
+            }
+            archive.stream().filter(entry -> !entry.isDirectory() && entry.getName().startsWith("routes/"))
+                    .forEach(entry -> {
+                        String member = entry.getName();
+                        String filename = member.substring(member.lastIndexOf('/') + 1);
+                        if (!TrackFiles.supported(filename)) return;
+                        try (InputStream input = archive.getInputStream(entry)) {
+                            addRoute(desktop, member, filename, readSource(input));
+                        } catch (IOException error) {
+                            skippedWalk();
+                        }
+                    });
+        }
+    }
+
+    private void addJournal(byte[] contents) {
+        for (var entry : TrackFiles.journal(new String(contents, StandardCharsets.UTF_8))) {
+            day(entry.date()).journal.add(entry.text());
+        }
+    }
+
     private void addRoute(Path file) {
+        try (InputStream input = Files.newInputStream(file)) {
+            addRoute(file, null, file.getFileName().toString(), readSource(input));
+        } catch (IOException error) {
+            skippedWalk();
+        }
+    }
+
+    private void addRoute(Path file, String member, String filename, byte[] contents) {
         try {
-            var route = TrackFiles.route(file.getFileName().toString(), readSource(file));
-            String id = Integer.toString(walks.size() + 1);
-            Walk walk = new Walk(id, file, route);
+            var route = TrackFiles.route(filename, contents);
+            String key = member == null ? filename : member;
+            String id = Base64.getUrlEncoder().withoutPadding().encodeToString(key.getBytes(StandardCharsets.UTF_8));
+            Walk walk = new Walk(id, filename, file, member, route);
             walks.put(id, walk);
             if (route.dates().isEmpty()) undated.add(walk);
             for (LocalDate date : route.dates()) day(date).routes.add(walk);
         } catch (IOException | org.xmlpull.v1.XmlPullParserException | RuntimeException error) {
-            // Keep the remaining routes available when a single source is invalid.
-            if (!warnings.contains("Some imported walks could not be read.")) {
-                warnings.add("Some imported walks could not be read.");
-            }
+            skippedWalk();
         }
     }
 
-    static byte[] readSource(Path file) throws IOException {
-        if (Files.size(file) > SOURCE_LIMIT) throw new IOException("Source exceeds the import limit");
-        return Files.readAllBytes(file);
+    private void skippedWalk() {
+        String warning = "Some walk files could not be read.";
+        if (!warnings.contains(warning)) warnings.add(warning);
+    }
+
+    private static byte[] readSource(InputStream input) throws IOException {
+        byte[] bytes = input.readNBytes((int) SOURCE_LIMIT + 1);
+        if (bytes.length > SOURCE_LIMIT) throw new IOException("Source exceeds the import limit");
+        return bytes;
     }
 
     static byte[] thumbnail(ContentResolver resolver, Media media, int size) throws IOException {
