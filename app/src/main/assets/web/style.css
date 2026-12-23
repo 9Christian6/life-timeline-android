@@ -104,6 +104,11 @@ dialog::backdrop { background: #131d17a6; }
 .journal-photos .tile { display: grid; place-items: center; flex: 0 0 78px; }
 .journal-photos .tile .failure { font-size: .68rem; text-decoration: none; }
 .route-map { width: 100%; height: clamp(240px, 52vh, 500px); background-color: #e8eee8; border: 1px solid #d5ded5; border-radius: 8px; }
+.walk-map-frame { display: flex; gap: 6px; }
+.walk-map-frame .route-map { flex: 1 1 0; min-width: 0; }
+.walk-scrubber { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: 0 0 44px; padding-block: 4px; color: var(--muted); font-size: .75rem; }
+.walk-scrubber input { writing-mode: vertical-lr; direction: ltr; flex: 1 1 0; min-height: 0; width: 44px; margin: 0; accent-color: var(--theme-accent, var(--green)); cursor: ns-resize; touch-action: none; }
+.walk-position-marker { box-sizing: border-box; border: 3px solid white; border-radius: 50%; background: #18251b; box-shadow: 0 0 0 1px #18251b, 0 1px 5px #0009; pointer-events: none; }
 .map-status { margin: 8px 0 0; color: var(--muted); font-size: .88rem; }
 .walk-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; padding: 0; margin: 12px 0 0; }
 .walk-legend li { display: flex; align-items: center; gap: 8px; max-width: 100%; }

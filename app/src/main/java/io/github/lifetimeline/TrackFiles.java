@@ -27,7 +27,11 @@ final class TrackFiles {
     private static final Pattern EXPORT_DATE = Pattern.compile("(\\d{4})[-_.]?(\\d{2})[-_.]?(\\d{2})");
 
     record Entry(LocalDate date, String text) {}
-    record Route(String name, Set<LocalDate> dates, List<List<double[]>> segments) {}
+    record Point(double lon, double lat, Long time) {
+        Point at(Long timestamp) { return new Point(lon, lat, timestamp); }
+    }
+
+    record Route(String name, Set<LocalDate> dates, List<List<Point>> segments, Long first, Long last) {}
 
     static List<Entry> journal(String text) {
         List<Entry> entries = new ArrayList<>();
@@ -76,48 +80,83 @@ final class TrackFiles {
     static Route route(String filename, byte[] bytes) throws IOException, XmlPullParserException {
         var nativeName = NATIVE_NAME.matcher(filename.toLowerCase(java.util.Locale.ROOT));
         if (nativeName.matches()) {
-            var start = Instant.ofEpochMilli(Long.parseLong(nativeName.group(1))).atZone(ZoneId.systemDefault());
+            long millis = Long.parseLong(nativeName.group(1));
+            var start = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault());
             String name = "Walk at " + start.format(DateTimeFormatter.ofPattern("HH:mm"));
-            return new Route(name, Set.of(start.toLocalDate()), List.of(nativePoints(bytes, filename.toLowerCase(java.util.Locale.ROOT).endsWith(".walk2"))));
+            boolean timed = filename.toLowerCase(java.util.Locale.ROOT).endsWith(".walk2");
+            return finish(name, List.of(nativePoints(bytes, timed, millis)), Set.of(start.toLocalDate()));
         }
 
         XmlPullParser xml = Xml.newPullParser();
         xml.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
         xml.setInput(new ByteArrayInputStream(bytes), null);
-        List<List<double[]>> segments = new ArrayList<>();
-        List<double[]> segment = null;
+        List<List<Point>> segments = new ArrayList<>();
+        List<Point> segment = null;
+        List<Long> trackTimes = new ArrayList<>();
         int segmentDepth = -1;
+        int metadataDepth = -1;
+        boolean kmlTrack = false;
+        int gpxPointDepth = -1;
+        Point gpxPoint = null;
         Set<LocalDate> dates = new TreeSet<>();
         LocalDate metadataDate = null;
-        String parent = "";
         for (int event = xml.next(); event != XmlPullParser.END_DOCUMENT; event = xml.next()) {
             String name = xml.getName();
-            if (event == XmlPullParser.END_TAG && xml.getDepth() == segmentDepth) {
-                if (!segment.isEmpty()) segments.add(segment);
-                segment = null;
-                segmentDepth = -1;
+            int depth = xml.getDepth();
+            if (event == XmlPullParser.END_TAG) {
+                if (depth == metadataDepth) metadataDepth = -1;
+                if (depth == gpxPointDepth) {
+                    if (gpxPoint != null) segment.add(gpxPoint);
+                    gpxPoint = null;
+                    gpxPointDepth = -1;
+                }
+                if (depth == segmentDepth) {
+                    if (kmlTrack) {
+                        for (int i = 0; i < Math.min(segment.size(), trackTimes.size()); i++) {
+                            Point point = segment.get(i);
+                            if (point != null) segment.set(i, point.at(trackTimes.get(i)));
+                        }
+                        segment.removeIf(java.util.Objects::isNull);
+                    }
+                    if (!segment.isEmpty()) segments.add(segment);
+                    segment = null;
+                    segmentDepth = -1;
+                }
             }
             if (event != XmlPullParser.START_TAG) continue;
-            if (name.equals("trkseg") || name.equals("rte") || name.equals("LineString") || name.equals("Track")) {
+            if (segment == null && (name.equals("trkseg") || name.equals("rte")
+                    || name.equals("LineString") || name.equals("Track"))) {
                 segment = new ArrayList<>();
-                segmentDepth = xml.getDepth();
+                segmentDepth = depth;
+                kmlTrack = name.equals("Track");
+                trackTimes.clear();
             } else if (segment != null && (name.equals("trkpt") || name.equals("rtept"))) {
-                point(segment, xml.getAttributeValue(null, "lon"), xml.getAttributeValue(null, "lat"));
+                gpxPoint = point(xml.getAttributeValue(null, "lon"), xml.getAttributeValue(null, "lat"));
+                gpxPointDepth = depth;
             } else if (segment != null && name.equals("coordinates")) {
                 for (String value : xml.nextText().strip().split("\\s+")) {
                     String[] parts = value.split(",");
-                    if (parts.length >= 2) point(segment, parts[0], parts[1]);
+                    Point point = parts.length >= 2 ? point(parts[0], parts[1]) : null;
+                    if (point != null) segment.add(point);
                 }
-            } else if (segment != null && name.equals("coord")) {
+            } else if (kmlTrack && segment != null && name.equals("coord")) {
                 String[] parts = xml.nextText().strip().split("\\s+");
-                if (parts.length >= 2) point(segment, parts[0], parts[1]);
-            } else if (name.equals("when") || (name.equals("time") && segment != null)) {
-                LocalDate date = routeDate(xml.nextText().strip());
+                segment.add(parts.length >= 2 ? point(parts[0], parts[1]) : null);
+            } else if (kmlTrack && segment != null && name.equals("when")) {
+                String value = xml.nextText().strip();
+                trackTimes.add(trackTime(value));
+                LocalDate date = routeDate(value);
                 if (date != null) dates.add(date);
-            } else if (name.equals("time") && parent.equals("metadata")) {
+            } else if (name.equals("time") && gpxPointDepth >= 0 && depth == gpxPointDepth + 1) {
+                String value = xml.nextText().strip();
+                if (gpxPoint != null) gpxPoint = gpxPoint.at(trackTime(value));
+                LocalDate date = routeDate(value);
+                if (date != null) dates.add(date);
+            } else if (name.equals("metadata")) {
+                metadataDepth = depth;
+            } else if (name.equals("time") && metadataDepth >= 0 && depth == metadataDepth + 1) {
                 metadataDate = routeDate(xml.nextText().strip());
             }
-            parent = name;
         }
         if (segments.isEmpty()) throw new IOException("Route has no coordinates");
         if (dates.isEmpty() && metadataDate != null) dates.add(metadataDate);
@@ -128,7 +167,31 @@ final class TrackFiles {
                 if (date != null) dates.add(date);
             }
         }
-        return new Route(filename.substring(0, filename.lastIndexOf('.')), dates, segments);
+        return finish(filename.substring(0, filename.lastIndexOf('.')), segments, dates);
+    }
+
+    private static Route finish(String name, List<List<Point>> segments, Set<LocalDate> fallback) {
+        Long first = null, last = null;
+        Set<LocalDate> dates = new TreeSet<>(fallback);
+        ZoneId zone = ZoneId.systemDefault();
+        for (var segment : segments) {
+            for (Point point : segment) {
+                if (point.time() == null) continue;
+                long time = point.time();
+                if (first == null || time < first) first = time;
+                if (last == null || time > last) last = time;
+                dates.add(Instant.ofEpochMilli(time).atZone(zone).toLocalDate());
+            }
+        }
+        return new Route(name, dates, segments, first, last);
+    }
+
+    private static Long trackTime(String text) {
+        try {
+            return OffsetDateTime.parse(text).toInstant().toEpochMilli();
+        } catch (java.time.DateTimeException ignored) {
+            return null;
+        }
     }
 
     private static LocalDate routeDate(String text) {
@@ -143,30 +206,36 @@ final class TrackFiles {
         }
     }
 
-    private static void point(List<double[]> segment, String lon, String lat) {
-        if (lon == null || lat == null) return;
+    private static Point point(String lon, String lat) {
+        if (lon == null || lat == null) return null;
         try {
             double x = Double.parseDouble(lon);
             double y = Double.parseDouble(lat);
-            if (x >= -180 && x <= 180 && y >= -90 && y <= 90) segment.add(new double[]{x, y});
+            if (x >= -180 && x <= 180 && y >= -90 && y <= 90) return new Point(x, y, null);
         } catch (NumberFormatException ignored) {
             // A malformed point does not erase the neighboring valid points.
         }
+        return null;
     }
 
-    private static List<double[]> nativePoints(byte[] bytes, boolean timed) throws IOException {
+    private static List<Point> nativePoints(byte[] bytes, boolean timed, long start) throws IOException {
         var input = new ByteArrayInputStream(bytes);
-        List<double[]> points = new ArrayList<>();
+        List<Point> points = new ArrayList<>();
         int lat = 0, lon = 0;
+        long time = start;
         while (input.available() != 0) {
             try {
                 lat = Math.addExact(lat, delta(input));
                 lon = Math.addExact(lon, delta(input));
-                if (timed && !points.isEmpty() && delta(input) < 0) throw new IOException("Negative time delta");
+                if (timed && !points.isEmpty()) {
+                    int seconds = delta(input);
+                    if (seconds < 0) throw new IOException("Negative time delta");
+                    time = Math.addExact(time, seconds * 1000L);
+                }
                 if (lat < -9_000_000 || lat > 9_000_000 || lon < -18_000_000 || lon > 18_000_000) {
                     throw new IOException("Coordinate outside range");
                 }
-                points.add(new double[]{lon / 100_000.0, lat / 100_000.0});
+                points.add(new Point(lon / 100_000.0, lat / 100_000.0, timed ? time : null));
             } catch (EOFException ignored) {
                 break;
             }

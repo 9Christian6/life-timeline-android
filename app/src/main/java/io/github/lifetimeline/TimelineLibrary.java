@@ -84,13 +84,19 @@ final class TimelineLibrary {
 
         JSONObject json() {
             JSONArray segments = new JSONArray();
+            JSONArray timestamps = new JSONArray();
             for (var segment : route.segments()) {
                 JSONArray points = new JSONArray();
-                for (double[] point : segment) points.put(new JSONArray(List.of(point[0], point[1])));
+                JSONArray times = new JSONArray();
+                for (var point : segment) {
+                    points.put(new JSONArray(List.of(point.lon(), point.lat())));
+                    times.put(point.time() == null ? JSONObject.NULL : Instant.ofEpochMilli(point.time()).toString());
+                }
                 segments.put(points);
+                timestamps.put(times);
             }
             return object("id", id, "name", route.name(), "filename", filename,
-                    "segments", segments);
+                    "segments", segments, "timestamps", timestamps);
         }
     }
 

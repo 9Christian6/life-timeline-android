@@ -393,7 +393,58 @@ function stepMedia(delta) {
 const walkColors = ['#226046', '#285bb5', '#a13f6c', '#9c4c08', '#7043aa', '#007184', '#aa3630', '#4b671e'];
 const walkColor = index => walkColors[index] ?? `hsl(${Math.round(index * 137.508) % 360} 70% 35%)`;
 
+function walkPosition(path, timestamps, map) {
+  const samples = path.flatMap((segment, segmentIndex) => segment.map((point, index) => ({
+    point, time: Date.parse(timestamps?.[segmentIndex]?.[index]), startsSegment: index === 0,
+  })));
+  const first = samples[0];
+  const last = samples.at(-1);
+  const timed = last.time > first.time && samples.every(({ time }, index) =>
+    Number.isFinite(time) && (index === 0 || time >= samples[index - 1].time));
+
+  let distance = 0;
+  samples.forEach((sample, index) => {
+    if (timed) {
+      sample.progress = sample.time - first.time;
+    } else {
+      if (!sample.startsSegment) distance += map.distance(samples[index - 1].point, sample.point);
+      sample.progress = distance;
+    }
+  });
+  // A route may consist entirely of stationary samples or isolated points.
+  if (!last.progress) samples.forEach((sample, index) => { sample.progress = index; });
+
+  return fraction => {
+    if (fraction <= 0) return first.point;
+    if (fraction >= 1) return last.point;
+    const target = fraction * last.progress;
+    let low = 0;
+    let high = samples.length - 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (samples[middle].progress <= target) low = middle + 1;
+      else high = middle;
+    }
+    const before = samples[Math.max(0, low - 1)];
+    const after = samples[low];
+    // Hold at the last known point during a gap between track segments.
+    if (after.startsSegment) return before.point;
+    const offset = (target - before.progress) / (after.progress - before.progress);
+    return before.point.map((coordinate, index) => coordinate + offset * (after.point[index] - coordinate));
+  };
+}
+
 function drawRoutes(container, status, walks, reset) {
+  const frame = container.parentElement;
+  const scrubber = element('div', '', 'walk-scrubber');
+  const range = element('input');
+  range.type = 'range';
+  range.min = '0';
+  range.max = '1000';
+  range.value = '0';
+  range.setAttribute('aria-orientation', 'vertical');
+  scrubber.append(element('span', 'Start'), range, element('span', 'End'));
+  frame.append(scrubber);
   const map = L.map(container, {
     renderer: L.canvas({ tolerance: 5 }),
     scrollWheelZoom: true,
@@ -420,7 +471,7 @@ function drawRoutes(container, status, walks, reset) {
   for (const path of paths) {
     L.polyline(path, { color: '#ffffff', weight: 8, opacity: 0.92, interactive: false }).addTo(map);
   }
-  const layers = walks.map(({ color, control }, index) => {
+  const layers = walks.map(({ name, color, control, timestamps }, index) => {
     const path = paths[index];
     const line = L.polyline(path, { color, weight: 4, opacity: 1 }).addTo(map);
     const start = L.circleMarker(path[0][0],
@@ -428,26 +479,54 @@ function drawRoutes(container, status, walks, reset) {
     const end = L.circleMarker(path.at(-1).at(-1),
       { radius: 5, color: '#fff', weight: 2, fillColor: control ? color : '#9e5337', fillOpacity: 1 }).addTo(map);
     bounds.extend(line.getBounds());
-    return { line, start, end, control };
+    return { name, line, start, end, control, path, timestamps };
   });
   const fitOptions = { padding: [24, 24], maxZoom: 17 };
-  function focusWalk(selected, reveal = false) {
+  const positionMarker = L.marker([0, 0], {
+    icon: L.divIcon({ className: 'walk-position-marker', iconSize: [18, 18] }),
+    interactive: false,
+    keyboard: false,
+    zIndexOffset: 1000,
+  });
+  let activeWalk;
+  let positionAt;
+  function showPosition(follow = false) {
+    const fraction = range.valueAsNumber / Number(range.max);
+    const point = positionAt(fraction);
+    positionMarker.setLatLng(point);
+    range.setAttribute('aria-valuetext', fraction === 0 ? 'Start of walk'
+      : fraction === 1 ? 'End of walk' : (fraction * 100).toFixed(1) + '% of walk');
+    if (follow) {
+      map.stop();
+      map.panInside(point, { padding: [18, 18], animate: false });
+    }
+  }
+  function selectWalk(walk) {
+    if (walk === activeWalk) return;
+    activeWalk = walk;
     for (const layer of layers) {
-      const active = layer === selected;
+      const active = layer === walk;
       layer.line.setStyle({ weight: active ? 6 : 4 });
       layer.control?.setAttribute('aria-pressed', String(active));
     }
-    if (selected) {
-      selected.line.bringToFront();
-      selected.start.bringToFront();
-      selected.end.bringToFront();
-    }
+    walk.line.bringToFront();
+    walk.start.bringToFront();
+    walk.end.bringToFront();
+    positionAt = walkPosition(walk.path, walk.timestamps, map);
+    range.setAttribute('aria-label', walks.length > 1 ? 'Position along ' + walk.name : 'Position along the walk');
+    range.value = '0';
+    showPosition();
+  }
+  range.addEventListener('input', () => showPosition(true));
+
+  function focusWalk(selected, reveal = false) {
+    if (selected) selectWalk(selected);
     if (reset) reset.disabled = !selected;
     const target = selected ? selected.line.getBounds() : bounds;
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reveal) {
-      container.style.scrollMarginTop = detail.querySelector('.detail-header').offsetHeight + 6 + 'px';
-      container.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+      frame.style.scrollMarginTop = detail.querySelector('.detail-header').offsetHeight + 6 + 'px';
+      frame.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
     }
     map.stop();
     if (reducedMotion) {
@@ -465,6 +544,8 @@ function drawRoutes(container, status, walks, reset) {
   }
   reset?.addEventListener('click', () => focusWalk(null, true));
   map.fitBounds(bounds, fitOptions);
+  selectWalk(layers[0]);
+  positionMarker.addTo(map);
   return map;
 }
 
@@ -474,7 +555,9 @@ function renderWalkMap(content, walks, footer, reset = null) {
   map.setAttribute('role', 'region');
   const status = element('p', 'Map tiles unavailable.', 'map-status');
   status.hidden = true;
-  content.replaceChildren(map, status, ...footer);
+  const frame = element('div', '', 'walk-map-frame');
+  frame.append(map);
+  content.replaceChildren(frame, status, ...footer);
   return drawRoutes(map, status, walks, reset);
 }
 
@@ -496,7 +579,7 @@ async function showDayWalks(content, routes, hash) {
       swatch.setAttribute('aria-hidden', 'true');
       swatch.style.backgroundColor = color;
       control.prepend(swatch);
-      walks.push({ segments: result.value.segments, color, control });
+      walks.push({ ...result.value, color, control });
       row.append(control);
       details.textContent = 'Details';
       details.setAttribute('aria-label', 'Details for ' + route.name);
@@ -542,7 +625,7 @@ async function showDetail() {
       download.addEventListener('click', saveOriginal);
       const paragraph = element('p');
       paragraph.append(download);
-      routeMap = renderWalkMap(content, [{ segments: route.segments, color: walkColor(0) }], [paragraph]);
+      routeMap = renderWalkMap(content, [{ ...route, color: walkColor(0) }], [paragraph]);
       return;
     }
     const day = await loadDay(encodeURIComponent(value));
