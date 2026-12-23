@@ -436,6 +436,7 @@ function walkPosition(path, timestamps, map) {
 
 function drawRoutes(container, status, walks, reset) {
   const frame = container.parentElement;
+  const picker = walks.length > 1 ? element('select') : null;
   const scrubber = element('div', '', 'walk-scrubber');
   const range = element('input');
   range.type = 'range';
@@ -504,6 +505,7 @@ function drawRoutes(container, status, walks, reset) {
   function selectWalk(walk) {
     if (walk === activeWalk) return;
     activeWalk = walk;
+    if (picker) picker.selectedIndex = layers.indexOf(walk);
     for (const layer of layers) {
       const active = layer === walk;
       layer.line.setStyle({ weight: active ? 6 : 4 });
@@ -541,6 +543,17 @@ function drawRoutes(container, status, walks, reset) {
     layer.start.on('click', focus);
     layer.end.on('click', focus);
     layer.control?.addEventListener('click', () => focusWalk(layer, true));
+  }
+  if (picker) {
+    const nameCounts = new Map();
+    for (const walk of walks) nameCounts.set(walk.name, (nameCounts.get(walk.name) ?? 0) + 1);
+    walks.forEach(({ name }, index) => {
+      picker.append(element('option', nameCounts.get(name) > 1 ? name + ' (' + (index + 1) + ')' : name));
+    });
+    const label = element('label', '', 'walk-picker');
+    label.append(element('span', 'Walk to scrub'), picker);
+    frame.before(label);
+    picker.addEventListener('change', () => focusWalk(layers[picker.selectedIndex]));
   }
   reset?.addEventListener('click', () => focusWalk(null, true));
   map.fitBounds(bounds, fitOptions);
