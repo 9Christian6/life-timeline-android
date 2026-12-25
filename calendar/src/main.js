@@ -409,6 +409,7 @@ function openNewCalendarEvent(start, end, allDay) {
 }
 
 let monthPreview
+let pendingMonthPreviewDate
 const calendar = new Calendar($('#calendar'), {
   ...calendarGridOptions, initialView: 'timeGridWeek', firstDay: preferences.firstDay,
   weekends: preferences.weekends, eventTimeFormat: { hour: 'numeric', minute: '2-digit', hour12: preferences.hourCycle === '12' },
@@ -441,10 +442,8 @@ const calendar = new Calendar($('#calendar'), {
   datesSet: info => {
     calendarSwipe.refreshPreviews()
     updateCalendarNavigation(info.view)
-    if (monthPreview) {
-      monthPreview.gotoDate(info.view.calendar.getDate())
-      updateMonthPreview()
-    }
+    pendingMonthPreviewDate = info.view.calendar.getDate()
+    if (monthPreview && !$('#calendar-sidebar').hidden) syncMonthPreview()
   },
   headerToolbar: narrowCalendar.matches ? false : fullToolbar,
   events: (range, success, failure) => calendarSwipeEvents.visible(range).then(success).catch(error => { status.textContent = error.message; failure(error) }),
@@ -477,12 +476,23 @@ const sidebar = $('#calendar-sidebar')
 const workActions = $('.calendar-work-actions')
 const accountActions = $('#calendar-account-actions')
 
+function syncMonthPreview() {
+  if (!pendingMonthPreviewDate) return
+  const date = pendingMonthPreviewDate
+  pendingMonthPreviewDate = undefined
+  monthPreview.gotoDate(date)
+  updateMonthPreview()
+}
+
 function setSidebarOpen(open) {
   sidebar.hidden = narrowCalendar.matches && !open
   for (const button of [sidebarToggle, dateButton]) {
     button.setAttribute('aria-expanded', String(!sidebar.hidden))
   }
-  if (!sidebar.hidden) monthPreview.updateSize()
+  if (!sidebar.hidden) {
+    syncMonthPreview()
+    monthPreview.updateSize()
+  }
 }
 
 function positionCalendarControls() {

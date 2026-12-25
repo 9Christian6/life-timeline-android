@@ -8,6 +8,10 @@ function translate(x) {
   return `translate3d(${x}px, 0, 0)`
 }
 
+function nextFrame() {
+  return new Promise(resolve => requestAnimationFrame(resolve))
+}
+
 function calendarScrollers(element) {
   return [...element.querySelectorAll('.fc-scroller')]
 }
@@ -90,8 +94,16 @@ export function attachCalendarSwipe(element, navigate, renderPreview, canPage = 
         await Promise.allSettled(animations.map(animation => animation.finished))
       }
       if (direction) {
+        const coversGrid = animations.length && page.previews.some(([side]) => side === direction)
+        // Paint the final slide frame before replacing the live calendar beneath it.
+        if (coversGrid) await nextFrame()
         navigate(direction)
         calendarScrollers(page.grid).forEach((scroller, i) => { scroller.scrollTop = page.scroll[i] ?? 0 })
+        if (coversGrid) {
+          animations[0].cancel()
+          page.grid.style.removeProperty('transform')
+          await nextFrame()
+        }
       }
     } finally {
       animations.forEach(animation => animation.cancel())
