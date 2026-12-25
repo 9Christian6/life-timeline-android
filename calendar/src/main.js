@@ -308,46 +308,53 @@ function updateCalendarNavigation(view) {
 }
 
 function swipeEvents() {
-  const previews = new Map()
-  return {
-    preview(direction, range) {
-      const request = { start: range.startStr, end: range.endStr, time: Date.now(), events: getEvents(range) }
-      previews.set(direction, request)
-      return request.events
-    },
-    visible(range) {
-      for (const preview of previews.values()) {
-        if (preview.start === range.startStr && preview.end === range.endStr && Date.now() - preview.time < 30_000) {
-          return preview.events.catch(() => getEvents(range))
-        }
-      }
-      return getEvents(range)
-    },
-    clear() { previews.clear() },
+  const ranges = new Map()
+  function load(range) {
+    const key = `${range.startStr}/${range.endStr}`
+    const cached = ranges.get(key)
+    if (cached && Date.now() - cached.time < 30_000) return cached.events
+    const request = { time: Date.now(), events: getEvents(range) }
+    ranges.delete(key)
+    ranges.set(key, request)
+    if (ranges.size > 8) ranges.delete(ranges.keys().next().value)
+    request.events.catch(() => { if (ranges.get(key) === request) ranges.delete(key) })
+    return request.events
   }
+  return { load, clear: () => ranges.clear() }
 }
 
-function renderSwipePreview(host, direction, source, options, events, markDays) {
+function calendarPage(source, direction) {
   const view = source.view
   const date = new Date(view.currentStart)
   if (view.type === 'dayGridMonth') date.setMonth(date.getMonth() + direction)
   else date.setDate(date.getDate() + direction * (view.type === 'timeGridWeek' ? 7 : 1))
-  const weekends = source.getOption('weekends')
-  if (view.type === 'timeGridDay' && !weekends) {
+  if (direction && view.type === 'timeGridDay' && !source.getOption('weekends')) {
     while (date.getDay() === 0 || date.getDay() === 6) date.setDate(date.getDate() + direction)
   }
+  return date
+}
 
+function previewKey(source, direction) {
+  if (direction === 0 && source.view.type !== 'timeGridWeek') return null
+  return `${source.view.type}/${calendarPage(source, direction).getTime()}`
+}
+
+function renderSwipePreview(host, direction, source, options, events, markDays) {
+  const view = source.view
+  const date = calendarPage(source, direction)
+  const now = new Date()
   const preview = new Calendar(host, {
     ...options,
     initialDate: date,
     initialView: view.type,
     firstDay: source.getOption('firstDay'),
-    weekends,
+    weekends: source.getOption('weekends'),
+    nowIndicator: view.type === 'timeGridWeek' && date <= now && now < addCalendarDays(date, 7),
     eventTimeFormat: source.getOption('eventTimeFormat'),
     slotLabelFormat: source.getOption('slotLabelFormat'),
     headerToolbar: false,
     scrollTime: source.getOption('scrollTime'),
-    events: (range, success, failure) => events.preview(direction, range).then(success).catch(failure),
+    events: (range, success, failure) => events.load(range).then(success).catch(failure),
     eventsSet: markDays ? () => queueMicrotask(() => updateMonthPreview(host, preview.getEvents())) : undefined,
   })
   preview.render()
@@ -388,15 +395,17 @@ const monthGridOptions = {
   height: 'auto', fixedWeekCount: false, eventDisplay: 'none',
 }
 
-const calendarSwipe = attachCalendarSwipe($('#calendar'), direction => {
-  if (direction > 0) calendar.next()
-  else calendar.prev()
-}, (host, direction) => renderSwipePreview(host, direction, calendar, calendarGridOptions, calendarSwipeEvents),
-() => !draggingEvent)
-const monthSwipe = attachCalendarSwipe($('#month-preview'), direction => {
-  if (direction > 0) monthPreview.next()
-  else monthPreview.prev()
-}, (host, direction) => renderSwipePreview(host, direction, monthPreview, monthGridOptions, monthSwipeEvents, true))
+const calendarSwipe = attachCalendarSwipe($('#calendar'), {
+  navigate: direction => direction > 0 ? calendar.next() : calendar.prev(),
+  renderPreview: (host, direction) => renderSwipePreview(host, direction, calendar, calendarGridOptions, calendarSwipeEvents),
+  previewKey: direction => previewKey(calendar, direction),
+  canPage: () => !draggingEvent,
+})
+const monthSwipe = attachCalendarSwipe($('#month-preview'), {
+  navigate: direction => direction > 0 ? monthPreview.next() : monthPreview.prev(),
+  renderPreview: (host, direction) => renderSwipePreview(host, direction, monthPreview, monthGridOptions, monthSwipeEvents, true),
+  previewKey: direction => previewKey(monthPreview, direction),
+})
 
 function openNewCalendarEvent(start, end, allDay) {
   if (calendarSwipe.isPaging()) return
@@ -440,13 +449,13 @@ const calendar = new Calendar($('#calendar'), {
   },
   eventDrop: saveEventDates, eventResize: saveEventDates,
   datesSet: info => {
-    calendarSwipe.refreshPreviews()
+    calendarSwipe.schedulePreviews()
     updateCalendarNavigation(info.view)
     pendingMonthPreviewDate = info.view.calendar.getDate()
     if (monthPreview && !$('#calendar-sidebar').hidden) syncMonthPreview()
   },
   headerToolbar: narrowCalendar.matches ? false : fullToolbar,
-  events: (range, success, failure) => calendarSwipeEvents.visible(range).then(success).catch(error => { status.textContent = error.message; failure(error) }),
+  events: (range, success, failure) => calendarSwipeEvents.load(range).then(success).catch(error => { status.textContent = error.message; failure(error) }),
   eventClick: info => {
     if (calendarSwipe.isPaging()) return
     if (info.event.extendedProps.recurring) chooseRecurrenceScope(info.event)
@@ -462,10 +471,10 @@ monthPreview = new Calendar($('#month-preview'), {
     calendar.gotoDate(info.date)
     setSidebarOpen(false)
   },
-  events: (range, success, failure) => monthSwipeEvents.visible(range).then(success).catch(failure),
+  events: (range, success, failure) => monthSwipeEvents.load(range).then(success).catch(failure),
   eventsSet: () => queueMicrotask(updateMonthPreview),
   datesSet: () => {
-    monthSwipe.refreshPreviews()
+    monthSwipe.schedulePreviews()
     queueMicrotask(updateMonthPreview)
   }
 })

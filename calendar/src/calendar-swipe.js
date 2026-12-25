@@ -2,6 +2,10 @@ const TOUCH_SLOP = 10
 const AXIS_RATIO = 1.25
 const FLICK_SPEED = .45
 const VELOCITY_WINDOW = 100
+const MAX_PREVIEWS = 5
+// AndroidX ViewPager uses a quintic ease-out. Sample it for the compositor timing function.
+const weekEaseOut = `linear(${Array.from({ length: 21 }, (_, step) =>
+  (1 - (1 - step / 20) ** 5).toFixed(5)).join(', ')})`
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
 function translate(x) {
@@ -16,7 +20,9 @@ function calendarScrollers(element) {
   return [...element.querySelectorAll('.fc-scroller')]
 }
 
-export function attachCalendarSwipe(element, navigate, renderPreview, canPage = () => true) {
+export function attachCalendarSwipe(element, {
+  navigate, renderPreview, previewKey, canPage = () => true,
+}) {
   let gesture
   let settling = false
   let revision = 0
@@ -32,11 +38,16 @@ export function attachCalendarSwipe(element, navigate, renderPreview, canPage = 
       if (reducedMotion.matches || gesture || settling) return
       const grid = element.querySelector(':scope > .fc-view-harness')
       if (!grid?.clientWidth) return
-      for (const direction of [1, -1]) {
-        const previous = previews.get(direction)
+      const pages = [1, -1, 0].map(side => [side, previewKey(side)]).filter(([, key]) => key !== null)
+      const needed = new Set(pages.map(([, key]) => key))
+      for (const [direction, key] of pages) {
+        const previous = previews.get(key)
         if (previous?.revision === revision) continue
-        previous?.destroy()
-        previous?.host.remove()
+        if (previous) removePreview(key)
+        if (previews.size >= MAX_PREVIEWS) {
+          const unused = [...previews.keys()].find(candidate => !needed.has(candidate))
+          removePreview(unused)
+        }
         const host = document.createElement('div')
         host.className = 'calendar-swipe-preview'
         host.inert = true
@@ -44,14 +55,30 @@ export function attachCalendarSwipe(element, navigate, renderPreview, canPage = 
         host.style.top = `${grid.offsetTop}px`
         host.style.height = `${grid.offsetHeight}px`
         element.append(host)
-        previews.set(direction, { host, revision, destroy: renderPreview(host, direction) })
-        // Leave the next frame available between rendering neighboring views.
+        previews.set(key, { host, revision, destroy: renderPreview(host, direction) })
         schedulePreviews()
         break
       }
     }
     if (typeof requestIdleCallback === 'function') requestIdleCallback(prepare)
     else requestAnimationFrame(() => setTimeout(prepare, 0))
+  }
+
+  function removePreview(key) {
+    const preview = previews.get(key)
+    preview.destroy()
+    preview.host.remove()
+    previews.delete(key)
+  }
+
+  function previewFor(side) {
+    const key = previewKey(side)
+    const preview = previews.get(key)
+    if (preview?.revision !== revision) return null
+    // Keep recently used weeks when the user changes directions.
+    previews.delete(key)
+    previews.set(key, preview)
+    return preview.host
   }
 
   function refreshPreviews() {
@@ -65,7 +92,7 @@ export function attachCalendarSwipe(element, navigate, renderPreview, canPage = 
   function move(page) {
     page.frame = undefined
     page.paintedOffset = page.offset
-    page.grid.style.transform = translate(page.offset)
+    page.surface.style.transform = translate(page.offset)
     for (const [direction, host] of page.previews) {
       host.style.transform = translate(page.offset + direction * page.width)
     }
@@ -76,38 +103,53 @@ export function attachCalendarSwipe(element, navigate, renderPreview, canPage = 
     const from = page.paintedOffset
     cancelAnimationFrame(page.frame)
     let animations = []
+    let committed = false
+    const hasDestination = page.previews.some(([side]) => side === direction)
+    const commit = () => {
+      navigate(direction)
+      calendarScrollers(page.grid).forEach((scroller, i) => { scroller.scrollTop = page.scroll[i] ?? 0 })
+      committed = true
+    }
     try {
       if (!reducedMotion.matches && page.moving && from !== target) {
         const distance = Math.abs(target - from)
         const launchSpeed = Math.max(0, Math.sign(target - from) * velocity)
-        const duration = Math.max(115, Math.min(280, 125 + distance * .36 - launchSpeed * 30))
+        const nativeWeek = page.surface !== page.grid && CSS.supports('animation-timing-function', weekEaseOut)
+        const duration = nativeWeek
+          ? Math.max(110, Math.min(280, launchSpeed > .4 ? 5 * distance / launchSpeed : 95 + distance / page.width * 135))
+          : Math.max(115, Math.min(280, 125 + distance * .36 - launchSpeed * 30))
         // Continue from the finger's release speed and ease to a stop.
         const initialSlope = Math.min(3.2, Math.max(.25, launchSpeed * duration / distance))
-        const options = { duration, easing: `cubic-bezier(.22, ${.22 * initialSlope}, .32, 1)`, fill: 'forwards' }
+        const easing = nativeWeek ? weekEaseOut : `cubic-bezier(.22, ${.22 * initialSlope}, .32, 1)`
+        const options = { duration, easing, fill: 'forwards' }
         const slide = (node, shift) => node.animate([
           { transform: translate(from + shift) }, { transform: translate(target + shift) },
         ], options)
         animations = [
-          slide(page.grid, 0),
+          slide(page.surface, 0),
           ...page.previews.map(([side, host]) => slide(host, side * page.width)),
         ]
+        if (direction && page.surface !== page.grid && hasDestination) {
+          // Start the compositor animation before rendering the new active week behind it.
+          await nextFrame()
+          commit()
+        }
         await Promise.allSettled(animations.map(animation => animation.finished))
       }
-      if (direction) {
-        const coversGrid = animations.length && page.previews.some(([side]) => side === direction)
-        // Paint the final slide frame before replacing the live calendar beneath it.
-        if (coversGrid) await nextFrame()
-        navigate(direction)
-        calendarScrollers(page.grid).forEach((scroller, i) => { scroller.scrollTop = page.scroll[i] ?? 0 })
-        if (coversGrid) {
+      if (direction && !committed) {
+        if (animations.length && hasDestination) await nextFrame()
+        commit()
+        if (animations.length && hasDestination) {
           animations[0].cancel()
-          page.grid.style.removeProperty('transform')
+          page.surface.style.removeProperty('transform')
           await nextFrame()
         }
       }
     } finally {
       animations.forEach(animation => animation.cancel())
-      page.grid.style.removeProperty('transform')
+      page.surface.style.removeProperty('transform')
+      page.surface.classList.remove('calendar-swipe-visible')
+      page.grid.classList.remove('calendar-swipe-live-hidden')
       for (const [, host] of page.previews) host.classList.remove('calendar-swipe-visible')
       element.classList.remove('calendar-swiping')
       settling = false
@@ -135,7 +177,7 @@ export function attachCalendarSwipe(element, navigate, renderPreview, canPage = 
     // Leave the screen edges free for system navigation.
     if (finger.clientX < TOUCH_SLOP || finger.clientX > innerWidth - TOUCH_SLOP) return
     gesture = {
-      grid, id: finger.identifier, x: finger.clientX, y: finger.clientY, time: event.timeStamp,
+      grid, surface: grid, id: finger.identifier, x: finger.clientX, y: finger.clientY, time: event.timeStamp,
       samples: [{ x: finger.clientX, time: event.timeStamp }], offset: 0, paintedOffset: 0, previews: [],
     }
   }, { passive: true })
@@ -168,13 +210,17 @@ export function attachCalendarSwipe(element, navigate, renderPreview, canPage = 
       gesture.width = gesture.grid.clientWidth
       gesture.scroll = calendarScrollers(gesture.grid).map(scroller => scroller.scrollTop)
       if (!reducedMotion.matches) {
-        gesture.previews = [...previews]
-          .filter(([, preview]) => preview.revision === revision)
-          .map(([direction, preview]) => [direction, preview.host])
-        for (const [direction, host] of gesture.previews) {
+        gesture.previews = [-1, 1].map(side => [side, previewFor(side)]).filter(([, host]) => host)
+        const middle = previewFor(0)
+        if (middle && gesture.previews.length) {
+          gesture.surface = middle
+          gesture.grid.classList.add('calendar-swipe-live-hidden')
+        }
+        const surfaces = [[0, gesture.surface], ...gesture.previews]
+        for (const [direction, host] of surfaces) {
           calendarScrollers(host).forEach((scroller, i) => { scroller.scrollTop = gesture.scroll[i] ?? 0 })
           host.style.transform = translate(direction * gesture.width)
-          host.classList.add('calendar-swipe-visible')
+          if (host !== gesture.grid) host.classList.add('calendar-swipe-visible')
         }
         element.classList.add('calendar-swiping')
         gesture.moving = true
@@ -215,5 +261,5 @@ export function attachCalendarSwipe(element, navigate, renderPreview, canPage = 
     requestAnimationFrame(() => { void finish(page, direction, velocity) })
   }, { capture: true })
 
-  return { isPaging: () => settling || Boolean(gesture?.locked), refreshPreviews }
+  return { isPaging: () => settling || Boolean(gesture?.locked), schedulePreviews, refreshPreviews }
 }

@@ -114,6 +114,7 @@ body {
   background: var(--theme-surface);
 }
 .calendar-swipe-visible { visibility: visible; }
+.calendar-swipe-live-hidden { opacity: 0; }
 .calendar-swipe-preview > .fc-view-harness { width: 100%; }
 
 dialog { width: min(450px, calc(100vw - 24px)); padding: clamp(16px, 4vw, 30px); }
