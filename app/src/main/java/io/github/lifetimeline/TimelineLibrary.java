@@ -31,6 +31,8 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -49,15 +51,31 @@ final class TimelineLibrary {
     };
 
     record Media(String id, String name, Uri uri, String mime, boolean video, boolean converted,
-                 long timestamp, long length, String phonePath, String folder, boolean whatsapp) {
+                 long timestamp, long indexedTime, long length, String phonePath, String folder, boolean whatsapp) {
+        boolean countsForPhotoStreak() {
+            if (whatsapp) return false;
+            String lowerName = name.toLowerCase(java.util.Locale.ROOT);
+            if (lowerName.startsWith("screenshot") || lowerName.startsWith("screen shot")
+                    || lowerName.startsWith("screen_shot")) return false;
+            for (String part : folder.toLowerCase(java.util.Locale.ROOT).split("/")) {
+                if (part.equals("screenshots") || part.equals("screen shots") || part.equals("screen_shots")) return false;
+            }
+            return true;
+        }
+
         JSONObject json() {
             return object("id", id, "name", name, "video", video, "converted", converted,
                     "folder", folder, "whatsapp", whatsapp);
         }
     }
 
-    record Walk(String id, String filename, Path file, String member, TrackFiles.Route route) {
+    record Walk(String id, String filename, Path file, String member, TrackFiles.Route route, List<Walk> parts) {
+        boolean isOuting() {
+            return !parts.isEmpty();
+        }
+
         InputStream open() throws IOException {
+            if (isOuting()) throw new IOException("Download the individual source recordings");
             if (member == null) return Files.newInputStream(file);
             ZipFile archive = new ZipFile(file.toFile());
             try {
@@ -95,8 +113,20 @@ final class TimelineLibrary {
                 segments.put(points);
                 timestamps.put(times);
             }
-            return object("id", id, "name", route.name(), "filename", filename,
+            JSONObject result = object("id", id, "name", route.name(), "filename", filename,
                     "segments", segments, "timestamps", timestamps);
+            if (isOuting()) {
+                JSONArray recordings = new JSONArray();
+                for (Walk part : parts) {
+                    recordings.put(object("id", part.id(), "name", part.route().name(), "filename", part.filename()));
+                }
+                try {
+                    result.put("parts", recordings);
+                } catch (JSONException invalid) {
+                    throw new IllegalArgumentException(invalid);
+                }
+            }
+            return result;
         }
     }
 
@@ -127,6 +157,7 @@ final class TimelineLibrary {
 
     final Map<String, Media> media = new HashMap<>();
     final Map<String, Walk> walks = new HashMap<>();
+    private final Map<String, Walk> outingsByPart = new HashMap<>();
     private final TreeMap<LocalDate, Day> days = new TreeMap<>(Comparator.reverseOrder());
     private final List<Walk> undated = new ArrayList<>();
     private final List<String> warnings = new ArrayList<>();
@@ -135,12 +166,47 @@ final class TimelineLibrary {
         return days.computeIfAbsent(date, ignored -> new Day());
     }
 
+    int photoStreak(LocalDate today, Set<LocalDate> desktopPhotoDays) {
+        LocalDate date = today;
+        if (!hasStreakPhoto(date) && !desktopPhotoDays.contains(date)) date = date.minusDays(1);
+        int count = 0;
+        while (hasStreakPhoto(date) || desktopPhotoDays.contains(date)) {
+            count++;
+            date = date.minusDays(1);
+        }
+        return count;
+    }
+
+    private boolean hasStreakPhoto(LocalDate date) {
+        Day day = days.get(date);
+        return day != null && day.photos.stream().anyMatch(Media::countsForPhotoStreak);
+    }
+
+    private JSONObject photoDays() {
+        JSONArray dates = new JSONArray();
+        days.keySet().stream().filter(this::hasStreakPhoto).map(LocalDate::toString).forEach(dates::put);
+        return object("days", dates);
+    }
+
+    static Set<LocalDate> readDesktopPhotoDays(Path directory) {
+        if (directory == null) return Set.of();
+        try (InputStream input = Files.newInputStream(directory.resolve("desktop-photo-days.json"))) {
+            var data = new JSONObject(new String(readSource(input), StandardCharsets.UTF_8));
+            JSONArray dates = data.getJSONArray("days");
+            Set<LocalDate> result = new java.util.HashSet<>();
+            for (int i = 0; i < dates.length(); i++) result.add(LocalDate.parse(dates.getString(i)));
+            return result;
+        } catch (IOException | JSONException | java.time.DateTimeException invalid) {
+            return Set.of();
+        }
+    }
+
     JSONObject summary() {
         JSONArray rows = new JSONArray();
         days.forEach((date, day) -> rows.put(object("date", date.toString(),
                 "photos", day.photos.size(), "photo_folders", day.photoFolders(),
                 "journal", day.journal.size(), "routes", day.routes.size())));
-        return object("days", rows, "media", media.size(), "routes", walks.size(),
+        return object("days", rows, "media", media.size(), "routes", walks.size() - outingsByPart.size(),
                 "journals", days.values().stream().mapToInt(day -> day.journal.size()).sum(),
                 "undated", new JSONArray(undated.stream().map(Walk::link).collect(java.util.stream.Collectors.toList())),
                 "warnings", new JSONArray(warnings));
@@ -155,12 +221,67 @@ final class TimelineLibrary {
         }
     }
 
+    JSONObject dayWalks(String key, ContentResolver resolver, boolean originalLocation) {
+        Day day;
+        try {
+            day = days.get(LocalDate.parse(key));
+        } catch (java.time.DateTimeException invalid) {
+            return null;
+        }
+        if (day == null) return null;
+        JSONArray routes = new JSONArray();
+        for (Walk walk : day.routes) routes.put(walk.json());
+        JSONArray photos = new JSONArray();
+        ZoneId zone = ZoneId.systemDefault();
+        if (!day.routes.isEmpty()) {
+            for (Media item : day.photos) {
+                if (item.video()) continue;
+                ExifInterface exif = readPhotoMetadata(resolver, item, originalLocation);
+                float[] location = new float[2];
+                double[] gps = exif != null && exif.getLatLong(location)
+                        ? new double[]{location[1], location[0]} : null;
+                long time = MediaDates.captureTime(item.indexedTime(), item.name(), zone, () -> embeddedDate(exif, zone));
+                double[] position = WalkPhotos.place(gps, time, day.routes);
+                if (position != null) photos.put(object("id", item.id(), "estimated", gps == null,
+                        "position", new JSONArray(List.of(position[0], position[1]))));
+            }
+        }
+        return object("routes", routes, "photos", photos);
+    }
+
+    private static ExifInterface readPhotoMetadata(ContentResolver resolver, Media media, boolean originalLocation) {
+        if (!EXIF_IMAGES.contains(media.mime())) return null;
+        if (originalLocation) {
+            try (InputStream input = resolver.openInputStream(MediaStore.setRequireOriginal(media.uri()))) {
+                if (input != null) return new ExifInterface(input);
+            } catch (IOException | RuntimeException ignored) {
+                // Limited photo access can still expose capture timestamps.
+            }
+        }
+        try (InputStream input = resolver.openInputStream(media.uri())) {
+            return input == null ? null : new ExifInterface(input);
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     static TimelineLibrary scan(Context context, Path journal, Path routes, Path desktop) {
         TimelineLibrary result = new TimelineLibrary();
         if (hasPhotoAccess(context)) {
             try {
-                result.readMedia(context.getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false);
-                result.readMedia(context.getContentResolver(), MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true);
+                if (hasMediaAccess(context, Manifest.permission.READ_MEDIA_IMAGES)) {
+                    result.readMedia(context.getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false);
+                }
+                if (hasMediaAccess(context, Manifest.permission.READ_MEDIA_VIDEO)) {
+                    result.readMedia(context.getContentResolver(), MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true);
+                }
+                if (desktop != null) {
+                    try {
+                        writeExport(desktop.getParent(), "phone-photo-days.json", result.photoDays().toString());
+                    } catch (IOException | RuntimeException error) {
+                        result.warnings.add("Could not prepare photo dates for desktop USB sync.");
+                    }
+                }
             } catch (RuntimeException error) {
                 result.warnings.add("Some photos or videos could not be read.");
             }
@@ -177,6 +298,9 @@ final class TimelineLibrary {
             result.warnings.add("Use Library sources to allow access to photos and videos.");
         }
 
+        result.readRoutes(context.getFilesDir().toPath().resolve("walks"));
+        result.readRoutes(routes);
+        result.groupRecordedWalks(new TrackStore(context.getFilesDir()), manualWalkGroups(context));
         if (desktop != null && Files.isRegularFile(desktop)) {
             try {
                 result.loadDesktop(desktop);
@@ -185,6 +309,7 @@ final class TimelineLibrary {
                 } catch (IOException | RuntimeException error) {
                     result.warnings.add("Could not prepare the photo index for desktop USB import.");
                 }
+                result.replaceWalkParts();
                 return result;
             } catch (IOException error) {
                 result.warnings.add("The desktop copy could not be read. Reconnect USB to sync it again.");
@@ -199,23 +324,84 @@ final class TimelineLibrary {
             }
         }
 
-        if (Files.isDirectory(routes)) {
-            try (var files = Files.list(routes)) {
-                files.filter(Files::isRegularFile).filter(file -> TrackFiles.supported(file.getFileName().toString()))
-                        .sorted().forEach(result::addRoute);
-            } catch (IOException error) {
-                result.warnings.add("The imported walks could not be read.");
-            }
-        }
+        result.replaceWalkParts();
         return result;
     }
 
+    static Map<String, String> manualWalkGroups(Context context) {
+        Map<String, String> groups = new HashMap<>();
+        context.getSharedPreferences("walk_merges", Context.MODE_PRIVATE).getAll().forEach((filename, value) -> {
+            if (value instanceof String group) groups.put(filename, group);
+        });
+        return groups;
+    }
+
+    private void groupRecordedWalks(TrackStore store, Map<String, String> manualGroups) {
+        for (TrackStore.HistoryWalk outing : store.history(new HashMap<>(), manualGroups)) {
+            if (outing.parts().size() < 2) continue;
+            List<Walk> parts = new ArrayList<>();
+            for (TrackStore.Walk part : outing.parts()) {
+                Walk walk = walks.get(routeId("routes/" + part.file().getName()));
+                if (walk != null) parts.add(walk);
+            }
+            if (parts.size() < 2) continue;
+
+            Walk first = parts.get(0);
+            Set<LocalDate> dates = new LinkedHashSet<>();
+            List<List<TrackFiles.Point>> segments = new ArrayList<>();
+            Long firstTime = null, lastTime = null;
+            for (Walk part : parts) {
+                TrackFiles.Route route = part.route();
+                dates.addAll(route.dates());
+                segments.addAll(route.segments());
+                if (route.first() != null && (firstTime == null || route.first() < firstTime)) firstTime = route.first();
+                if (route.last() != null && (lastTime == null || route.last() > lastTime)) lastTime = route.last();
+            }
+            String id = routeId("outing/" + first.filename());
+            var route = new TrackFiles.Route(first.route().name(), dates, segments, firstTime, lastTime);
+            Walk combined = new Walk(id, null, null, null, route, List.copyOf(parts));
+            walks.put(id, combined);
+            for (Walk part : parts) outingsByPart.put(part.id(), combined);
+        }
+    }
+
+    private void replaceWalkParts() {
+        if (outingsByPart.isEmpty()) return;
+        for (Day day : days.values()) {
+            Map<String, Walk> routes = new LinkedHashMap<>();
+            for (Walk part : day.routes) {
+                Walk outing = outingsByPart.getOrDefault(part.id(), part);
+                routes.putIfAbsent(outing.id(), outing);
+            }
+            day.routes.clear();
+            day.routes.addAll(routes.values());
+        }
+    }
+
+    private static String routeId(String key) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(key.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void readRoutes(Path directory) {
+        if (!Files.isDirectory(directory)) return;
+        try (var files = Files.list(directory)) {
+            files.filter(Files::isRegularFile).filter(file -> TrackFiles.supported(file.getFileName().toString()))
+                    .sorted().forEach(this::addRoute);
+        } catch (IOException error) {
+            warnings.add("Some local walks could not be read.");
+        }
+    }
+
     static boolean hasPhotoAccess(Context context) {
+        return hasMediaAccess(context, Manifest.permission.READ_MEDIA_IMAGES)
+                || hasMediaAccess(context, Manifest.permission.READ_MEDIA_VIDEO);
+    }
+
+    private static boolean hasMediaAccess(Context context, String permission) {
         if (Build.VERSION.SDK_INT <= 32) {
             return context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
         }
-        return context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-                || context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
                 || (Build.VERSION.SDK_INT >= 34 && context.checkSelfPermission(
                     Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED);
     }
@@ -241,13 +427,14 @@ final class TimelineLibrary {
                 long timestamp = MediaDates.captured(cursor.getLong(3), name, modified * 1000, zone,
                         () -> EXIF_IMAGES.contains(mime) ? embeddedDate(resolver, uri, zone) : 0);
                 if (timestamp == 0) continue;
+                long indexedTime = cursor.getLong(3);
                 boolean converted = !video && !List.of("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif").contains(mime);
                 String id = (video ? "v" : "p") + volume + "-" + row + "-" + modified;
                 String relative = cursor.getString(8);
                 String root = volume.equals(MediaStore.VOLUME_EXTERNAL_PRIMARY) ? "Phone" : volume;
                 String folder = relative == null || relative.isEmpty() ? root : root + "/" + relative.replaceFirst("/+$", "");
                 boolean whatsapp = whatsappFolder(folder) || WHATSAPP_NAME.matcher(name).find();
-                Media item = new Media(id, name, uri, mime, video, converted, timestamp, length,
+                Media item = new Media(id, name, uri, mime, video, converted, timestamp, indexedTime, length,
                         cursor.getString(7), folder, whatsapp);
                 media.put(id, item);
                 day(Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()).photos.add(item);
@@ -301,12 +488,16 @@ final class TimelineLibrary {
                         "captured", item.timestamp(), "length", item.length()));
             }
         }
-        Path staging = Files.createTempFile(directory, ".media-index-", ".tmp");
+        writeExport(directory, "media-index.json", rows.toString());
+    }
+
+    private static void writeExport(Path directory, String filename, String contents) throws IOException {
+        Path staging = Files.createTempFile(directory, "." + filename + "-", ".tmp");
         try {
-            Files.write(staging, rows.toString().getBytes(StandardCharsets.UTF_8));
+            Files.write(staging, contents.getBytes(StandardCharsets.UTF_8));
             Files.setPosixFilePermissions(staging, Set.of(PosixFilePermission.OWNER_READ,
                     PosixFilePermission.OWNER_WRITE, PosixFilePermission.GROUP_READ));
-            Files.move(staging, directory.resolve("media-index.json"), StandardCopyOption.REPLACE_EXISTING,
+            Files.move(staging, directory.resolve(filename), StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
         } finally {
             Files.deleteIfExists(staging);
@@ -316,13 +507,17 @@ final class TimelineLibrary {
     private static long embeddedDate(ContentResolver resolver, Uri uri, ZoneId zone) {
         try (InputStream input = resolver.openInputStream(uri)) {
             if (input == null) return 0;
-            ExifInterface exif = new ExifInterface(input);
-            for (String[] tags : EXIF_DATES) {
-                long timestamp = MediaDates.exif(exif.getAttribute(tags[0]), exif.getAttribute(tags[1]), zone);
-                if (timestamp != 0) return timestamp;
-            }
+            return embeddedDate(new ExifInterface(input), zone);
         } catch (IOException | RuntimeException unreadable) {
-            // A missing or unreadable EXIF block leaves the file modification date available.
+            return 0;
+        }
+    }
+
+    private static long embeddedDate(ExifInterface exif, ZoneId zone) {
+        if (exif == null) return 0;
+        for (String[] tags : EXIF_DATES) {
+            long timestamp = MediaDates.exif(exif.getAttribute(tags[0]), exif.getAttribute(tags[1]), zone);
+            if (timestamp != 0) return timestamp;
         }
         return 0;
     }
@@ -337,10 +532,11 @@ final class TimelineLibrary {
 
     private void addRoute(Path file, String member, String filename, byte[] contents) {
         try {
+            String key = TrackStore.validName(filename) ? "routes/" + filename : member == null ? filename : member;
+            String id = routeId(key);
+            if (walks.containsKey(id)) return;
             var route = TrackFiles.route(filename, contents);
-            String key = member == null ? filename : member;
-            String id = Base64.getUrlEncoder().withoutPadding().encodeToString(key.getBytes(StandardCharsets.UTF_8));
-            Walk walk = new Walk(id, filename, file, member, route);
+            Walk walk = new Walk(id, filename, file, member, route, List.of());
             walks.put(id, walk);
             if (route.dates().isEmpty()) undated.add(walk);
             for (LocalDate date : route.dates()) day(date).routes.add(walk);
@@ -355,9 +551,13 @@ final class TimelineLibrary {
     }
 
     private static byte[] readSource(InputStream input) throws IOException {
-        byte[] bytes = input.readNBytes((int) SOURCE_LIMIT + 1);
-        if (bytes.length > SOURCE_LIMIT) throw new IOException("Source exceeds the import limit");
-        return bytes;
+        var output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[16384];
+        for (int size; (size = input.read(buffer)) != -1; ) {
+            if (output.size() + size > SOURCE_LIMIT) throw new IOException("Source exceeds the import limit");
+            output.write(buffer, 0, size);
+        }
+        return output.toByteArray();
     }
 
     static byte[] thumbnail(ContentResolver resolver, Media media, int size) throws IOException {

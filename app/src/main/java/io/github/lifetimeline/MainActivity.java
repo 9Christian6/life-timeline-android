@@ -5,19 +5,23 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 import android.widget.Toast;
+import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
@@ -38,16 +42,26 @@ import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
+    static final String OPEN_WALKS = "io.github.lifetimeline.OPEN_WALKS";
     private static final String HOST = "appassets.androidplatform.net";
     private static final String HOME = "https://" + HOST + "/";
-    private static final String CSP = "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; "
-            + "frame-src 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
+    private static final String CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+            + "img-src 'self' data: https://tile.openstreetmap.org; font-src 'self' data:; "
+            + "frame-src 'self'; frame-ancestors 'self'; object-src 'none'; form-action 'none'; base-uri 'none'";
     private static final long IMPORT_LIMIT = 16L * 1024 * 1024;
     private static final int PHOTOS = 1, JOURNAL = 2, WALKS = 3, SAVE = 4;
     private static final Pattern RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
     private static final Map<String, String> ASSETS = Map.of(
             "/", "text/html", "/style.css", "text/css", "/app.js", "text/javascript",
+            "/rustical.css", "text/css", "/appearance.js", "text/javascript",
             "/vendor/leaflet/leaflet.css", "text/css", "/vendor/leaflet/leaflet.js", "text/javascript");
+    private static final Pattern CALENDAR_ASSET = Pattern.compile("/calendar/assets/index-[A-Za-z0-9_-]+\\.(js|css)");
+    private static final String[] FOLDER_SYNC_PACKAGES = {
+            "dk.tacit.android.foldersync.lite", "dk.tacit.android.foldersync.full"
+    };
+    private final CalendarConnection calendarConnection = new CalendarConnection();
+    private CalendarAccountStore calendarAccounts;
+    private CalendarUsbSetup calendarUsbSetup;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile TimelineLibrary library;
     private WebView web;
@@ -66,19 +80,41 @@ public final class MainActivity extends Activity {
             updates.postDelayed(this, 3000);
         }
     };
+    private final Runnable refreshMedia = this::refresh;
+    private final ContentObserver mediaChanges = new ContentObserver(updates) {
+        @Override public void onChange(boolean selfChange) {
+            updates.removeCallbacks(refreshMedia);
+            updates.postDelayed(refreshMedia, 1200);
+        }
+    };
+    private boolean observingMedia;
+    private boolean foreground;
+    private long observedWalkRevision;
+    private final Runnable walkTrackingChanged = () -> {
+        web.evaluateJavascript("window.updateWalkTracking?.()", null);
+        if (observedWalkRevision != WalkService.savedWalkRevision) {
+            observedWalkRevision = WalkService.savedWalkRevision;
+            refresh();
+        }
+    };
     private Download pendingDownload;
 
-    record Download(String name, String mime, Uri uri, TimelineLibrary.Walk walk) {}
+    record Download(String name, String mime, Uri uri, TimelineLibrary.Walk walk, byte[] calendar) {}
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        calendarAccounts = new CalendarAccountStore(this);
         journal = getFilesDir().toPath().resolve("journal.txt");
         walks = getFilesDir().toPath().resolve("routes");
         var external = getExternalFilesDir(null);
+        calendarUsbSetup = new CalendarUsbSetup(external == null ? null : external.toPath());
         desktop = external == null ? null : external.toPath().resolve("desktop-library.zip");
         desktopVersion = mirrorVersion();
         web = new WebView(this);
-        web.setBackgroundColor(0xfffcfaf6);
+        web.setBackgroundColor(0xfff5f7fa);
+        web.getSettings().setSupportZoom(true);
+        web.getSettings().setBuiltInZoomControls(true);
+        web.getSettings().setDisplayZoomControls(false);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
@@ -113,30 +149,49 @@ public final class MainActivity extends Activity {
         });
         setContentView(web);
         refresh();
-        web.loadUrl(HOME);
+        web.loadUrl(OPEN_WALKS.equals(getIntent().getAction()) ? HOME + "?view=walks" : HOME);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (OPEN_WALKS.equals(intent.getAction())) web.evaluateJavascript("window.openWalks?.()", null);
     }
 
     @Override public void onBackPressed() {
-        web.evaluateJavascript("""
-                (() => {
-                  const panel = document.querySelector('dialog[open]');
-                  if (panel) { panel.close(); return true; }
-                  return false;
-                })()
-                """, handled -> {
-            if (!"true".equals(handled)) {
-                if (web.canGoBack()) web.goBack();
-                else super.onBackPressed();
-            }
+        web.evaluateJavascript("window.handleAndroidBack?.()", handled -> {
+            if (!"true".equals(handled)) super.onBackPressed();
         });
     }
 
     @Override protected void onResume() {
         super.onResume();
+        foreground = true;
+        WalkService.observers.add(walkTrackingChanged);
+        walkTrackingChanged.run();
+        observeMedia();
         updates.post(checkDesktop);
     }
 
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        resumeWalkDetection();
+    }
+
+    private void resumeWalkDetection() {
+        if (!foreground || WalkService.enabled || !WalkService.isDetectionRequested(this)
+                || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED
+                || !getSystemService(android.location.LocationManager.class).isLocationEnabled()) return;
+        try {
+            startForegroundService(new Intent(this, WalkService.class));
+        } catch (IllegalStateException | SecurityException unavailable) {
+            // The Walks tab can start detection when location is available.
+        }
+    }
+
     @Override protected void onPause() {
+        foreground = false;
+        WalkService.observers.remove(walkTrackingChanged);
         updates.removeCallbacks(checkDesktop);
         super.onPause();
     }
@@ -151,7 +206,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (observingMedia) getContentResolver().unregisterContentObserver(mediaChanges);
+        updates.removeCallbacks(refreshMedia);
         worker.shutdownNow();
+        calendarConnection.cancel();
         web.removeJavascriptInterface("AndroidTimeline");
         web.destroy();
         super.onDestroy();
@@ -166,6 +224,15 @@ public final class MainActivity extends Activity {
     }
 
     private void scan() {
+        try {
+            if (WalkMigration.importBackup(this, desktop == null ? null : desktop.getParent())) {
+                runOnUiThread(this::resumeWalkDetection);
+                toast("Location Tracker walks imported.");
+            }
+        } catch (IOException | org.json.JSONException error) {
+            toast("Could not import the Location Tracker backup.");
+        }
+        RecordedWalkExport.request(this);
         library = TimelineLibrary.scan(this, journal, walks, desktop);
         runOnUiThread(() -> {
             if (!isDestroyed()) web.evaluateJavascript("window.refreshTimeline?.()", null);
@@ -173,6 +240,26 @@ public final class MainActivity extends Activity {
     }
 
     public final class TimelineBridge {
+        @JavascriptInterface public String walkTracking() {
+            return TimelineLibrary.object("enabled", WalkService.enabled, "status", WalkService.status).toString();
+        }
+
+        @JavascriptInterface public void toggleWalkTracking() {
+            runOnUiThread(() -> {
+                if (WalkService.enabled) {
+                    WalkService.setDetectionRequested(MainActivity.this, false);
+                    stopService(new Intent(MainActivity.this, WalkService.class));
+                } else {
+                    startActivity(new Intent(MainActivity.this, WalkTrackingActivity.class)
+                            .putExtra(WalkTrackingActivity.ENABLE_DETECTION, true));
+                }
+            });
+        }
+
+        @JavascriptInterface public void walkTrackingSettings() {
+            runOnUiThread(() -> startActivity(new Intent(MainActivity.this, WalkTrackingActivity.class)));
+        }
+
         @JavascriptInterface public void sources() {
             runOnUiThread(MainActivity.this::sources);
         }
@@ -192,6 +279,52 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> prepareDownload(Uri.parse(url)));
         }
 
+        @JavascriptInterface public boolean beginCalendarUsbSetup() {
+            return calendarAccounts.load() == null && calendarUsbSetup.begin();
+        }
+
+        @JavascriptInterface public String calendarUsbSetupStatus() {
+            return calendarUsbSetup.poll(calendarAccounts);
+        }
+
+        @JavascriptInterface public void cancelCalendarUsbSetup() {
+            calendarUsbSetup.cancel();
+        }
+
+        @JavascriptInterface public String savedCalendarAccount() {
+            var account = calendarAccounts.load();
+            return account == null ? "null" : account.publicDetails().toString();
+        }
+
+        @JavascriptInterface public boolean rememberCalendarAccount(String server, String username, String token) {
+            return calendarAccounts.save(new CalendarAccountStore.Account(server, username, token));
+        }
+
+        @JavascriptInterface public boolean forgetCalendarAccount() {
+            if (!calendarAccounts.clear()) return false;
+            calendarConnection.cancel();
+            return true;
+        }
+
+        @JavascriptInterface public void calendarRequest(String id, String server, String path, String method,
+                                                         String headers, String body) {
+            calendarConnection.request(server, path, method, headers, body, calendarAccounts.load(), result -> runOnUiThread(() -> {
+                if (!isDestroyed()) web.evaluateJavascript(
+                        "document.getElementById('calendar-frame')?.contentWindow?.completeCalendarRequest?.("
+                                + JSONObject.quote(id) + "," + result + ")", null);
+            }));
+        }
+
+        @JavascriptInterface public void exportCalendar(String name, String contents) {
+            byte[] data = contents.getBytes(StandardCharsets.UTF_8);
+            if (data.length > CalendarConnection.EXPORT_LIMIT) return;
+            runOnUiThread(() -> chooseDownload(new Download(name, "text/calendar", null, null, data)));
+        }
+
+        @JavascriptInterface public void syncPhotos() {
+            runOnUiThread(MainActivity.this::syncPhotos);
+        }
+
         @JavascriptInterface public void theme(String background, boolean dark) {
             runOnUiThread(() -> {
                 if (!background.matches("#[0-9a-fA-F]{6}")) return;
@@ -207,15 +340,66 @@ public final class MainActivity extends Activity {
     }
 
     private void sources() {
-        String[] actions = {"Choose photo access", "Import journal", "Import walk files", "Refresh library"};
+        String[] actions = {"Choose photo access", "Import journal", "Import walk files", "Refresh library", "Set up FolderSync"};
         new AlertDialog.Builder(this).setTitle("Library sources").setItems(actions, (dialog, selected) -> {
             switch (selected) {
                 case 0 -> requestPhotos();
                 case 1 -> choose(JOURNAL, "text/plain", false);
                 case 2 -> choose(WALKS, "*/*", true);
                 case 3 -> refresh();
+                case 4 -> configureFolderSync();
             }
         }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void configureFolderSync() {
+        var settings = getPreferences(MODE_PRIVATE);
+        var link = new EditText(this);
+        link.setSingleLine(true);
+        link.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        link.setText(settings.getString("folder-sync-link", ""));
+        var dialog = new AlertDialog.Builder(this).setTitle("Set up FolderSync")
+                .setMessage("Enable deep links in FolderSync’s Automation settings, then paste the Sync link from your photo folder pair.")
+                .setView(link)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+            String value = link.getText().toString().strip();
+            if (!value.isEmpty() && folderSyncUri(value) == null) {
+                link.setError("Enter the photo folder pair’s Sync link.");
+                return;
+            }
+            settings.edit().putString("folder-sync-link", value).apply();
+            dialog.dismiss();
+        }));
+        dialog.show();
+    }
+
+    private static Uri folderSyncUri(String value) {
+        Uri uri = Uri.parse(value);
+        String path = uri.getPath();
+        String host = uri.getHost();
+        return "https".equals(uri.getScheme()) && ("tacit.dk".equals(host) || "www.tacit.dk".equals(host))
+                && uri.getPort() == -1 && uri.getUserInfo() == null && path != null
+                && (path.startsWith("/app/foldersync/trigger/") || path.equals("/app/foldersync/trigger")
+                    && uri.getEncodedQuery() != null) ? uri : null;
+    }
+
+    private void syncPhotos() {
+        Uri uri = folderSyncUri(getPreferences(MODE_PRIVATE).getString("folder-sync-link", ""));
+        if (uri == null) {
+            configureFolderSync();
+            return;
+        }
+        for (String packageName : FOLDER_SYNC_PACKAGES) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri).setPackage(packageName));
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // Check the next edition of FolderSync.
+            }
+        }
+        toast("Could not open FolderSync. Check that it is installed and deep links are enabled.");
     }
 
     private void requestPhotos() {
@@ -227,12 +411,27 @@ public final class MainActivity extends Activity {
         } else {
             permissions.add(Manifest.permission.READ_EXTERNAL_STORAGE);
         }
-        requestPermissions(permissions.toArray(String[]::new), PHOTOS);
+        permissions.add(Manifest.permission.ACCESS_MEDIA_LOCATION);
+        requestPermissions(permissions.toArray(new String[0]), PHOTOS);
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
-        if (code == PHOTOS) refresh();
+        if (code == PHOTOS) {
+            observeMedia();
+            refresh();
+        }
+    }
+
+    private void observeMedia() {
+        if (observingMedia || !TimelineLibrary.hasPhotoAccess(this)) return;
+        try {
+            getContentResolver().registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, mediaChanges);
+            getContentResolver().registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaChanges);
+            observingMedia = true;
+        } catch (SecurityException unavailable) {
+            getContentResolver().unregisterContentObserver(mediaChanges);
+        }
     }
 
     private void choose(int code, String mime, boolean multiple) {
@@ -321,13 +520,16 @@ public final class MainActivity extends Activity {
         Download file = null;
         if (path.startsWith("/media/")) {
             var media = library.media.get(url.getLastPathSegment());
-            if (media != null) file = new Download(media.name(), media.mime(), media.uri(), null);
+            if (media != null) file = new Download(media.name(), media.mime(), media.uri(), null, null);
         } else if (path.startsWith("/route-file/")) {
             var route = library.walks.get(url.getLastPathSegment());
-            if (route != null) file = new Download(route.filename(),
-                    "application/octet-stream", null, route);
+            if (route != null && !route.isOuting()) file = new Download(route.filename(),
+                    "application/octet-stream", null, route, null);
         }
-        if (file == null) return;
+        if (file != null) chooseDownload(file);
+    }
+
+    private void chooseDownload(Download file) {
         pendingDownload = file;
         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .setType(file.mime()).addCategory(Intent.CATEGORY_OPENABLE)
@@ -335,10 +537,12 @@ public final class MainActivity extends Activity {
     }
 
     private void save(Download file, Uri destination) {
-        try (var source = file.walk() == null ? getContentResolver().openInputStream(file.uri()) : file.walk().open();
+        try (var source = file.calendar() != null ? new ByteArrayInputStream(file.calendar())
+                     : file.walk() == null ? getContentResolver().openInputStream(file.uri()) : file.walk().open();
              var target = getContentResolver().openOutputStream(destination)) {
             if (source == null || target == null) throw new FileNotFoundException();
-            source.transferTo(target);
+            byte[] buffer = new byte[16384];
+            for (int size; (size = source.read(buffer)) != -1; ) target.write(buffer, 0, size);
             toast("File saved.");
         } catch (IOException | RuntimeException error) {
             toast("Could not save the file.");
@@ -352,6 +556,13 @@ public final class MainActivity extends Activity {
     private WebResourceResponse local(WebResourceRequest request) throws IOException {
         String path = request.getUrl().getPath();
         if (path == null) return missing();
+        if (path.equals("/calendar/")) {
+            return reply(200, "OK", "text/html", Map.of(), getAssets().open("web/calendar/index.html"));
+        }
+        if (CALENDAR_ASSET.matcher(path).matches()) {
+            String type = path.endsWith(".js") ? "text/javascript" : "text/css";
+            return reply(200, "OK", type, Map.of(), getAssets().open("web" + path));
+        }
         String type = ASSETS.get(path);
         if (type != null) {
             String name = path.equals("/") ? "index.html" : path.substring(1);
@@ -359,11 +570,23 @@ public final class MainActivity extends Activity {
         }
 
         TimelineLibrary snapshot = library;
+        if (path.equals("/api/photo-streak")) {
+            var syncedDays = TimelineLibrary.readDesktopPhotoDays(desktop == null ? null : desktop.getParent());
+            Object streak = snapshot != null && (!syncedDays.isEmpty() || TimelineLibrary.hasPhotoAccess(this))
+                    ? snapshot.photoStreak(java.time.LocalDate.now(), syncedDays) : JSONObject.NULL;
+            return json(TimelineLibrary.object("days", streak));
+        }
         if (snapshot == null) {
             return path.equals("/api/summary") ? json(TimelineLibrary.object("loading", true)) : missing();
         }
         String id = request.getUrl().getLastPathSegment();
         if (path.equals("/api/summary")) return json(snapshot.summary());
+        if (path.startsWith("/api/day/") && path.endsWith("/walks")) {
+            String date = request.getUrl().getPathSegments().get(2);
+            return json(snapshot.dayWalks(date, getContentResolver(),
+                    checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED));
+        }
         if (path.startsWith("/api/day/")) return json(snapshot.day(id));
         if (path.startsWith("/api/route/")) {
             var route = snapshot.walks.get(id);
@@ -371,7 +594,7 @@ public final class MainActivity extends Activity {
         }
         if (path.startsWith("/route-file/")) {
             var route = snapshot.walks.get(id);
-            return route == null ? missing() : reply(200, "OK", "application/octet-stream", Map.of(), route.open());
+            return route == null || route.isOuting() ? missing() : reply(200, "OK", "application/octet-stream", Map.of(), route.open());
         }
 
         var media = snapshot.media.get(id);

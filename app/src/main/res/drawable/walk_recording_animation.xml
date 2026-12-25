@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animation-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:oneshot="false">
+    <item android:duration="150">
+        <vector android:width="32dp" android:height="32dp"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FFFFFFFF" android:pathData="M15,4a1.8,1.8 0,1 0,-3.6 0a1.8,1.8 0,1 0,3.6 0z" />
+            <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.9"
+                android:strokeLineCap="round" android:strokeLineJoin="round"
+                android:pathData="M13,8L11,15 M12.7,8L16,12L19,11 M12.7,8L9,10L6,13 M11,15L8,19L5,21 M11,15L15,17L18,21" />
+        </vector>
+    </item>
+    <item android:duration="150">
+        <vector android:width="32dp" android:height="32dp"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FFFFFFFF" android:pathData="M15,3.5a1.8,1.8 0,1 0,-3.6 0a1.8,1.8 0,1 0,3.6 0z" />
+            <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.9"
+                android:strokeLineCap="round" android:strokeLineJoin="round"
+                android:pathData="M13,7.5L11,14.5 M12.7,8L14.5,12L17,12 M12.7,8L10,11L8,13 M11,14.5L11,18L10,21 M11,14.5L14.5,17L12,19" />
+        </vector>
+    </item>
+    <item android:duration="150">
+        <vector android:width="32dp" android:height="32dp"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FFFFFFFF" android:pathData="M15,4a1.8,1.8 0,1 0,-3.6 0a1.8,1.8 0,1 0,3.6 0z" />
+            <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.9"
+                android:strokeLineCap="round" android:strokeLineJoin="round"
+                android:pathData="M13,8L11,15 M12.7,8L10,12L7,13 M12.7,8L16,10L19,9 M11,15L14,18L18,21 M11,15L8,18L6,20" />
+        </vector>
+    </item>
+    <item android:duration="150">
+        <vector android:width="32dp" android:height="32dp"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FFFFFFFF" android:pathData="M15,3.5a1.8,1.8 0,1 0,-3.6 0a1.8,1.8 0,1 0,3.6 0z" />
+            <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.9"
+                android:strokeLineCap="round" android:strokeLineJoin="round"
+                android:pathData="M13,7.5L11,14.5 M12.7,8L11,12L9,13 M12.7,8L15,11L17,11 M11,14.5L13,18L14,21 M11,14.5L8,17L10,19" />
+        </vector>
+    </item>
+</animation-list>

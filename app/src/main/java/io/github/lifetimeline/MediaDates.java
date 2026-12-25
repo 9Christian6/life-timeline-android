@@ -21,12 +21,24 @@ final class MediaDates {
     private MediaDates() {}
 
     static long captured(long indexed, String filename, long modifiedMillis, ZoneId localZone, LongSupplier embedded) {
+        return date(indexed, filename, localZone, embedded, modifiedMillis, false);
+    }
+
+    static long captureTime(long indexed, String filename, ZoneId localZone, LongSupplier embedded) {
+        return date(indexed, filename, localZone, embedded, 0, true);
+    }
+
+    private static long date(long indexed, String filename, ZoneId localZone, LongSupplier embedded,
+                             long fallback, boolean requireTime) {
         if (indexed > 0) return indexed;
         var match = FILE_DATE.matcher(filename);
         while (match.find()) {
             try {
                 LocalDate date = LocalDate.of(number(match, 1), number(match, 2), number(match, 3));
-                if (match.group(4) == null) return date.atStartOfDay(localZone).toInstant().toEpochMilli();
+                if (match.group(4) == null) {
+                    if (requireTime) continue;
+                    return date.atStartOfDay(localZone).toInstant().toEpochMilli();
+                }
                 ZoneId zone = filename.regionMatches(true, 0, "PXL_", 0, 4) ? ZoneOffset.UTC : localZone;
                 return date.atTime(number(match, 4), number(match, 5), number(match, 6))
                         .atZone(zone).toInstant().toEpochMilli();
@@ -35,7 +47,7 @@ final class MediaDates {
             }
         }
         long exif = embedded.getAsLong();
-        return exif != 0 ? exif : modifiedMillis;
+        return exif != 0 ? exif : fallback;
     }
 
     static long exif(String date, String offset, ZoneId localZone) {

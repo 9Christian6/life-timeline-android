@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://tile.openstreetmap.org">
+  <link rel="stylesheet" href="leaflet.css">
+  <style>
+    html, body { height: 100%; margin: 0; background: #e8ede4; }
+    body { display: flex; }
+    #map { flex: 1 1 0; min-width: 0; }
+    .walk-scrubber:not([hidden]) { display: flex; }
+    .walk-scrubber { flex: 0 0 48px; flex-direction: column; align-items: center; gap: 4px; padding-block: 8px; color: #142b23; font: 12px system-ui, sans-serif; }
+    .walk-scrubber input { writing-mode: vertical-lr; direction: ltr; flex: 1 1 0; width: 48px; min-height: 0; margin: 0; accent-color: #176752; cursor: ns-resize; touch-action: none; }
+    .fit-walk { min-height: 36px; border: 1px solid #8a9b91; border-radius: 4px; background: white; color: #142b23; padding: 0 12px; }
+  </style>
+  <title>Walk map</title>
+  <script defer src="leaflet.js"></script>
+  <script defer src="walk-map.js"></script>
+</head>
+<body>
+  <div id="map" role="region" aria-label="Map of the selected walk"></div>
+  <div id="walk-scrubber" class="walk-scrubber" hidden>
+    <span>Start</span>
+    <input id="walk-position" type="range" min="0" max="1000" value="0"
+      aria-label="Position along the walk" aria-orientation="vertical">
+    <span>End</span>
+  </div>
+</body>
+</html>
