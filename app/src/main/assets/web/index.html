@@ -5,29 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Life Timeline</title>
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/rustical.css">
   <link rel="stylesheet" href="/style.css">
   <script src="/vendor/leaflet/leaflet.js" defer></script>
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <aside class="sidebar">
+  <header class="app-header">
     <a class="brand" href="/">Life Timeline</a>
-    <nav aria-label="Timeline views">
+    <nav aria-label="Life Timeline views">
       <button type="button" data-view="timeline" aria-current="page">Timeline</button>
       <button type="button" data-view="photos">Photos</button>
       <button type="button" data-view="journal">Journal</button>
       <button type="button" data-view="walks">Walks</button>
+      <a id="calendar-tab" href="#calendar">Calendar</a>
     </nav>
-    <div class="sidebar-footer">
+    <div class="appearance-actions">
       <button type="button" id="dark-mode-button" aria-pressed="false">Dark mode</button>
       <button type="button" id="appearance-button">Appearance</button>
     </div>
-  </aside>
-  <main>
+  </header>
+  <main id="timeline-panel">
     <header class="masthead">
       <div>
         <h1 id="page-title">Timeline</h1>
         <p id="counts"></p>
+        <p id="photo-streak" role="status" hidden></p>
       </div>
       <div class="timeline-controls">
         <label id="sort" hidden>
@@ -40,8 +43,16 @@
         <label id="jump" hidden><span>Jump to month</span><select id="month-select" aria-label="Jump to month"></select></label>
         <button id="photo-folders-button" type="button">Photo folders</button>
         <button id="library-sources" type="button">Library sources</button>
+        <button id="sync-photos" class="primary" type="button">Sync photos</button>
       </div>
     </header>
+    <section id="walk-tracking" aria-label="Walk tracking" hidden>
+      <p id="walk-tracking-status" role="status"></p>
+      <div>
+        <button id="toggle-walk-tracking" class="primary" type="button">Enable walk detection</button>
+        <button id="walk-tracking-settings" type="button">Manage recordings</button>
+      </div>
+    </section>
     <div id="status" role="status">Indexing your library…</div>
     <div id="month-start" class="month-boundary" aria-hidden="true" hidden></div>
     <div id="timeline"></div>
@@ -51,8 +62,11 @@
       <output id="month-preview" aria-hidden="true"></output>
     </div>
   </main>
+  <section id="calendar-panel" aria-label="Calendar" hidden>
+    <iframe id="calendar-frame" title="Calendar"></iframe>
+  </section>
 
-  <dialog id="photo-folders" aria-labelledby="photo-folders-title">
+  <dialog closedby="any" id="photo-folders" aria-labelledby="photo-folders-title">
     <header class="detail-header">
       <h2 id="photo-folders-title">Photo folders</h2>
       <form method="dialog"><button class="close" value="cancel" aria-label="Close photo folders">×</button></form>
@@ -65,11 +79,11 @@
         <button id="clear-folders" type="button">Clear all</button>
       </div>
       <div id="folder-list" aria-label="Included folders"></div>
-      <button value="apply">Apply</button>
+      <button class="primary" value="apply">Apply</button>
     </form>
   </dialog>
 
-  <dialog id="appearance" aria-labelledby="appearance-title">
+  <dialog closedby="any" id="appearance" aria-labelledby="appearance-title">
     <header class="detail-header">
       <h2 id="appearance-title">Appearance</h2>
       <form method="dialog"><button class="close" aria-label="Close appearance settings">×</button></form>
@@ -81,31 +95,34 @@
           <option value="dark">Dark</option>
         </select>
       </label>
-      <label>Background <input type="color" id="theme-background" value="#fcfaf6"></label>
-      <label>Text <input type="color" id="theme-text" value="#232b25"></label>
-      <label>Accent <input type="color" id="theme-accent" value="#214e3f"></label>
+      <label>Page background <input type="color" id="theme-background" value="#f5f7fa"></label>
+      <label>Panel background <input type="color" id="theme-panel" value="#ffffff"></label>
+      <label>Text <input type="color" id="theme-text" value="#111827"></label>
+      <p id="appearance-contrast" role="status" hidden>Text may be hard to read on one or both backgrounds.</p>
+      <label>App accent <input type="color" id="theme-accent" value="#2563eb"></label>
       <label class="font-field">Font family
-        <input type="text" id="theme-font" value="monospace" list="fonts" maxlength="100">
+        <input type="text" id="theme-font" placeholder="Noto Sans" list="fonts" maxlength="100">
       </label>
       <datalist id="fonts">
-        <option value="monospace">
+        <option value="Noto Sans">
+        <option value="Roboto">
         <option value="sans-serif">
+        <option value="monospace">
         <option value="sans-serif-condensed">
-        <option value="sans-serif-monospace">
         <option value="serif">
       </datalist>
       <button type="button" id="reset-appearance">Restore defaults</button>
     </div>
   </dialog>
 
-  <dialog id="detail" aria-labelledby="detail-title">
+  <dialog closedby="any" id="detail" aria-labelledby="detail-title">
     <header class="detail-header">
       <h2 id="detail-title"></h2>
       <form method="dialog"><button class="close" aria-label="Close">×</button></form>
     </header>
     <div id="detail-content"></div>
   </dialog>
-  <dialog id="viewer" aria-labelledby="viewer-title">
+  <dialog closedby="any" id="viewer" aria-labelledby="viewer-title">
     <header class="viewer-header">
       <span id="viewer-title"></span>
       <a id="media-original" download>Original ↓</a>

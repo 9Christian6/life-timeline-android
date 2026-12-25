@@ -1,3 +1,9 @@
+import {
+  appearanceColorKey, appearanceColors, applyAccent, applyAppearance, calendarPreferencesKey,
+  colorContrast, isAppearanceStorageKey, readAccentSettings, readAppearance,
+  readCalendarPreferences, themeAccent, themeFontKey, themeModeKey,
+} from './appearance.js';
+
 const byId = id => document.getElementById(id);
 const timeline = byId('timeline');
 const monthStart = byId('month-start');
@@ -11,13 +17,46 @@ const viewer = byId('viewer');
 const select = byId('month-select');
 const sort = byId('sort-select');
 const photoFolders = byId('photo-folders');
+for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+  if ('closedBy' in dialog) continue;
+  let outside;
+  const onBackdrop = event => {
+    const box = dialog.getBoundingClientRect();
+    return event.target === dialog && (event.clientX < box.left || event.clientX > box.right
+      || event.clientY < box.top || event.clientY > box.bottom);
+  };
+  dialog.addEventListener('pointerdown', event => { outside = onBackdrop(event); });
+  dialog.addEventListener('click', event => { if (outside && onBackdrop(event)) dialog.close(); });
+}
+const timelinePanel = byId('timeline-panel');
+const calendarPanel = byId('calendar-panel');
+const calendarFrame = byId('calendar-frame');
+const calendarTab = byId('calendar-tab');
+const viewButtons = [...document.querySelectorAll('nav button[data-view]')];
 const dayData = new Map();
+const walkData = new Map();
+const inlineWalkMaps = new Map();
 const dateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
 const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const formatDay = date => dateFormat.format(new Date(date));
 const labels = { timeline: 'Timeline', photos: 'Photos', journal: 'Journal', walks: 'Walks' };
+const dailyThumbnailLimit = 6;
+let swipeStart;
+const mediaDisplay = byId('media-display');
+mediaDisplay.addEventListener('touchstart', event => {
+  swipeStart = event.touches.length === 1 ? event.touches[0] : null;
+}, { passive: true });
+mediaDisplay.addEventListener('touchend', event => {
+  if (!swipeStart || event.touches.length) return;
+  const end = event.changedTouches[0];
+  const dx = end.clientX - swipeStart.clientX;
+  const dy = end.clientY - swipeStart.clientY;
+  swipeStart = null;
+  if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.5) stepMedia(dx < 0 ? 1 : -1);
+}, { passive: true });
+
 let library;
-let currentView = 'timeline';
+let currentView = new URLSearchParams(location.search).get('view') === 'walks' ? 'walks' : 'timeline';
 let months = [];
 let firstMonth = 0;
 let nextMonth = 0;
@@ -28,6 +67,7 @@ let selection;
 let loading = false;
 let detailHash;
 let routeMap;
+let timelineScroll = 0;
 const storedFolders = JSON.parse(localStorage.getItem('photo-folders') || '{}');
 let excludedFolders = new Set(storedFolders.excluded ?? []);
 let hideWhatsApp = storedFolders.hideWhatsApp ?? true;
@@ -56,6 +96,16 @@ function loadDay(date) {
     }));
   }
   return dayData.get(date);
+}
+
+function loadWalks(date) {
+  if (!walkData.has(date)) {
+    walkData.set(date, get('/api/day/' + date + '/walks').catch(error => {
+      walkData.delete(date);
+      throw error;
+    }));
+  }
+  return walkData.get(date);
 }
 
 function link(label, hash) {
@@ -87,11 +137,57 @@ function viewDays(days) {
   }
 }
 
+const photoStreak = byId('photo-streak');
+let loadingPhotoStreak = false;
+
+async function updatePhotoStreak() {
+  if (currentView !== 'timeline' || timelinePanel.hidden || document.hidden || !library || loadingPhotoStreak) return;
+  loadingPhotoStreak = true;
+  try {
+    const { days } = await get('/api/photo-streak');
+    const label = Number.isInteger(days) ? 'Photostreak · ' + quantity(days, 'day', 'days') : '';
+    if (photoStreak.textContent !== label) photoStreak.textContent = label;
+    photoStreak.hidden = !label || currentView !== 'timeline';
+  } catch {
+    // Timeline stays available if the streak cannot be refreshed.
+  } finally {
+    loadingPhotoStreak = false;
+  }
+}
+
+setInterval(updatePhotoStreak, 60_000);
+document.addEventListener('visibilitychange', updatePhotoStreak);
+
+const walkTracking = byId('walk-tracking');
+const walkTrackingStatus = byId('walk-tracking-status');
+const walkTrackingToggle = byId('toggle-walk-tracking');
+window.updateWalkTracking = () => {
+  const { enabled, status } = JSON.parse(AndroidTimeline.walkTracking());
+  if (walkTrackingStatus.textContent !== status) walkTrackingStatus.textContent = status;
+  walkTrackingToggle.textContent = enabled ? 'Stop walk detection' : 'Enable walk detection';
+};
+walkTrackingToggle.onclick = () => AndroidTimeline.toggleWalkTracking();
+byId('walk-tracking-settings').onclick = () => AndroidTimeline.walkTrackingSettings();
+window.openWalks = () => {
+  if (detail.open) detail.close();
+  selectTimelineView('walks');
+};
+
 function renderView(preferredMonth) {
+  walkTracking.hidden = currentView !== 'walks';
+  if (!walkTracking.hidden) window.updateWalkTracking();
+  photoStreak.hidden = currentView !== 'timeline' || !photoStreak.textContent;
+  updatePhotoStreak();
   const visible = library.days.map(day => ({ ...day, photos: visiblePhotoCount(day) }));
   const view = viewDays(visible);
-  const days = oldestFirst() ? view.toReversed() : view;
-  months = [...Map.groupBy(days, day => day.date.slice(0, 7))];
+  const days = oldestFirst() ? view.reverse() : view;
+  const grouped = new Map();
+  for (const day of days) {
+    const month = day.date.slice(0, 7);
+    if (!grouped.has(month)) grouped.set(month, []);
+    grouped.get(month).push(day);
+  }
+  months = [...grouped];
   select.replaceChildren(...months.map(([month]) => {
     const option = element('option', monthLabel(month));
     option.value = month;
@@ -100,7 +196,6 @@ function renderView(preferredMonth) {
   byId('page-title').textContent = labels[currentView];
   byId('jump').hidden = !months.length;
   byId('sort').hidden = currentView !== 'timeline';
-  byId('photo-folders-button').hidden = currentView === 'walks';
   monthScrubber.hidden = currentView !== 'timeline' || months.length < 2;
   monthRange.max = Math.max(0, months.length - 1);
   const counts = [
@@ -112,9 +207,9 @@ function renderView(preferredMonth) {
     number.toLocaleString() + ' ' + (number === 1 ? one : plural)
   ).join(' · ');
   const messages = [...library.warnings];
-  if (currentView === 'walks' && !library.routes) messages.push('Connect to the desktop over USB to sync walks. You can also import files from Library sources.');
-  if (!days.length && currentView === 'journal') messages.push('Connect to the desktop over USB to sync the journal. You can also import a file from Library sources.');
-  if (!days.length && currentView !== 'journal' && currentView !== 'walks') messages.push('No entries in this view.');
+  if (currentView === 'walks' && !library.routes) messages.push('Enable walk detection to start recording, or import recordings through Library sources.');
+  if (currentView === 'journal' && !days.length) messages.push('Import a journal in Library sources or sync it from the desktop over USB.');
+  if (!days.length && (currentView === 'timeline' || currentView === 'photos')) messages.push('No entries in this view.');
   byId('status').textContent = messages.join('\n');
   byId('status').hidden = !messages.length;
   startAt(Math.max(0, months.findIndex(([month]) => month === preferredMonth)));
@@ -122,14 +217,24 @@ function renderView(preferredMonth) {
 
 function startAt(index) {
   dayObserver.disconnect();
+  for (const map of inlineWalkMaps.values()) map.remove();
+  inlineWalkMaps.clear();
   monthSections.clear();
   timeline.replaceChildren();
   if (currentView === 'walks' && library.undated.length) {
     const section = element('section', '', 'month');
     section.append(element('h2', 'Undated walks'));
-    const links = element('div', '', 'day-links');
-    links.append(...library.undated.map(route => link(route.name, 'route=' + route.id)));
-    section.append(links);
+    for (const route of library.undated) {
+      const node = element('article', '', 'day');
+      node.dataset.route = route.id;
+      const header = element('header', '', 'day-header');
+      const heading = element('h3');
+      heading.append(link(route.name, 'route=' + route.id));
+      header.append(heading);
+      node.append(header);
+      addWalkPreview(node);
+      section.append(node);
+    }
     timeline.append(section);
   }
   firstMonth = index;
@@ -148,6 +253,8 @@ function buildMonth(index) {
   section.append(element('h2', monthLabel(month)));
   for (const day of days) {
     const node = element('article', '', 'day');
+    node.dataset.date = day.date;
+    if (currentView === 'timeline') node.classList.add('timeline-day');
     if (oldestFirst()) node.dataset.oldestFirst = '';
     if (currentView === 'journal') node.classList.add('has-journal');
     if (day.photos && (currentView === 'timeline' || currentView === 'photos')) {
@@ -158,7 +265,8 @@ function buildMonth(index) {
     if (node.classList.contains('has-photos')) {
       const grid = element('div', '', 'grid');
       grid.setAttribute('aria-busy', 'true');
-      for (let i = 0; i < day.photos; i++) grid.append(element('div', '', 'tile'));
+      const count = currentView === 'timeline' ? Math.min(day.photos, dailyThumbnailLimit) : day.photos;
+      for (let i = 0; i < count; i++) grid.append(element('div', '', 'tile'));
       node.append(grid);
     }
     if (node.classList.contains('has-journal')) {
@@ -166,13 +274,26 @@ function buildMonth(index) {
       entries.setAttribute('aria-busy', 'true');
       node.append(entries);
     }
-    if (node.classList.contains('has-photos') || node.classList.contains('has-journal')) {
-      node.dataset.date = day.date;
+    if (currentView === 'timeline' && (day.journal || day.routes)) {
+      const overview = element('div', '', 'day-overview');
+      overview.setAttribute('aria-busy', 'true');
+      node.append(overview);
+    }
+    if (currentView === 'walks') addWalkPreview(node);
+    if (node.classList.contains('has-photos') || node.classList.contains('has-journal') || node.querySelector('.day-overview')) {
       dayObserver.observe(node);
     }
   }
   monthSections.set(index, section);
   return section;
+}
+
+function addWalkPreview(node) {
+  const preview = element('div', '', 'walk-preview');
+  preview.setAttribute('aria-busy', 'true');
+  preview.append(element('div', '', 'route-map'));
+  node.append(preview);
+  dayObserver.observe(node);
 }
 
 const monthBoundaries = new IntersectionObserver(entries => {
@@ -203,9 +324,7 @@ function watchMonthBoundaries() {
 }
 
 function viewportMonthLine() {
-  return window.innerWidth <= 720
-    ? document.querySelector('.sidebar').getBoundingClientRect().bottom + 18
-    : 48;
+  return document.querySelector('.app-header').getBoundingClientRect().bottom + 18;
 }
 
 function previewMonth(index) {
@@ -250,8 +369,12 @@ function previewScrolledMonth() {
 function makeDayHeader(day) {
   const header = element('header', '', 'day-header');
   const links = element('div', '', 'day-links');
-  if (day.journal && currentView !== 'journal') links.append(link('Journal', 'journal=' + day.date));
-  if (day.routes) links.append(link(day.routes === 1 ? 'Walk route' : day.routes + ' walks', 'walks=' + day.date));
+  if (currentView === 'timeline') {
+    if (day.photos) links.append(element('span', quantity(day.photos, 'photo or video', 'photos and videos')));
+  } else {
+    if (day.journal && currentView !== 'journal') links.append(link('Journal', 'journal=' + day.date));
+    if (day.routes) links.append(link(quantity(day.routes, 'walk route', 'walks'), 'walks=' + day.date));
+  }
   header.append(element('h3', formatDay(day.date)), links);
   return header;
 }
@@ -263,11 +386,57 @@ const dayObserver = new IntersectionObserver(entries => {
     dayObserver.unobserve(node);
     if (node.classList.contains('has-photos')) fillPhotos(node);
     if (node.classList.contains('has-journal')) fillJournal(node);
+    if (node.querySelector('.walk-preview')) fillWalks(node);
+    if (node.querySelector('.day-overview')) fillDayOverview(node);
   }
 }, { rootMargin: '350px' });
 
 function journalParagraphs(entries) {
   return entries.map(text => element('p', text, 'entry'));
+}
+
+function quantity(count, singular, plural) {
+  return count.toLocaleString() + ' ' + (count === 1 ? singular : plural);
+}
+
+function dayDisclosure(label, excerpt) {
+  const disclosure = element('details', '', 'day-disclosure');
+  const summary = element('summary', label);
+  if (excerpt) summary.append(element('span', excerpt, 'day-excerpt'));
+  disclosure.append(summary);
+  return disclosure;
+}
+
+async function fillDayOverview(node) {
+  const overview = node.querySelector('.day-overview');
+  try {
+    const day = await loadDay(node.dataset.date);
+    if (day.journal.length) {
+      const text = day.journal[0].replace(/\s+/g, ' ').trim();
+      const excerpt = text.length > 150 ? text.slice(0, 149).trimEnd() + '…' : text;
+      const journal = dayDisclosure(quantity(day.journal.length, 'journal entry', 'journal entries'), excerpt);
+      journal.append(...journalParagraphs(day.journal));
+      overview.append(journal);
+    }
+    if (day.routes.length) {
+      const names = day.routes.slice(0, 2).map(route => route.name);
+      if (day.routes.length > 2) names.push('+' + (day.routes.length - 2) + ' more');
+      const walks = dayDisclosure(quantity(day.routes.length, 'walk', 'walks'), names.join(' · '));
+      const preview = element('div', '', 'walk-preview');
+      walks.append(preview);
+      overview.append(walks);
+      walks.addEventListener('toggle', () => {
+        if (!walks.open) return;
+        const map = inlineWalkMaps.get(node);
+        if (map) map.invalidateSize({ pan: false });
+        else fillWalks(node);
+      });
+    }
+  } catch (error) {
+    overview.replaceChildren(element('p', error.message));
+  } finally {
+    overview.removeAttribute('aria-busy');
+  }
 }
 
 async function fillJournal(node) {
@@ -316,34 +485,75 @@ function mediaTile(tag, media) {
   return tile;
 }
 
+function renderPhotoTiles(grid, date, data, first = 0, last = data.photos.length) {
+  const tiles = data.photos.slice(first, last).map((media, index) => {
+    const tile = mediaTile('button', media);
+    tile.type = 'button';
+    tile.onclick = () => openMedia(date, data, first + index);
+    return tile;
+  });
+  grid.replaceChildren(...tiles);
+  grid.removeAttribute('aria-busy');
+  return tiles;
+}
+
 async function fillPhotos(node) {
   const grid = node.querySelector('.grid');
   try {
     const stored = visibleMedia(await loadDay(node.dataset.date));
-    const data = Object.hasOwn(node.dataset, 'oldestFirst') ? { ...stored, photos: stored.photos.toReversed() } : stored;
-    grid.replaceChildren(...data.photos.map((media, index) => {
-      const tile = mediaTile('button', media);
-      tile.type = 'button';
-      tile.onclick = () => openMedia(node.dataset.date, data, index);
-      return tile;
-    }));
+    const data = Object.hasOwn(node.dataset, 'oldestFirst') ? { ...stored, photos: [...stored.photos].reverse() } : stored;
+    const limit = node.classList.contains('timeline-day') ? dailyThumbnailLimit : data.photos.length;
+    renderPhotoTiles(grid, node.dataset.date, data, 0, limit);
+    if (data.photos.length > limit) {
+      const more = dayDisclosure(quantity(data.photos.length - limit, 'more photo or video', 'more photos and videos'));
+      const extra = element('div', '', 'grid');
+      more.append(extra);
+      more.addEventListener('toggle', () => {
+        if (more.open && !extra.hasChildNodes()) renderPhotoTiles(extra, node.dataset.date, data, limit);
+      });
+      grid.after(more);
+    }
   } catch (error) {
     grid.replaceChildren(element('p', error.message));
-  } finally {
     grid.removeAttribute('aria-busy');
   }
+}
+
+function showWalkPhoto(date, data, index) {
+  if (detail.open) detail.close();
+  selectTimelineView('photos', date.slice(0, 7));
+  const day = timeline.querySelector(`.has-photos[data-date="${CSS.escape(date)}"]`);
+  if (day) {
+    dayObserver.unobserve(day);
+    const tile = renderPhotoTiles(day.querySelector('.grid'), date, data)[index];
+    window.scrollBy(0, tile.getBoundingClientRect().top - viewportMonthLine());
+    tile.focus({ preventScroll: true });
+  }
+  openMedia(date, data, index);
 }
 
 function openMedia(date, data, index) {
   selection = { date, data, index };
   if (!viewer.open) viewer.showModal();
   showMedia();
-  const item = data.photos[index];
-  if (item.video) AndroidTimeline.playVideo(item.id);
 }
 
 function mediaSource(media) {
   return (media.converted ? '/preview/' : '/media/') + media.id;
+}
+
+function stopViewerMedia() {
+  const display = byId('media-display');
+  display.replaceChildren();
+}
+
+function showVideo(display, item) {
+  const play = mediaTile('button', item);
+  play.type = 'button';
+  play.classList.add('video-preview');
+  play.setAttribute('aria-label', 'Play ' + item.name);
+  play.onclick = () => AndroidTimeline.playVideo(item.id);
+  display.append(play);
 }
 
 function showMedia() {
@@ -354,25 +564,19 @@ function showMedia() {
   original.href = '/media/' + item.id;
   original.download = item.name;
   const display = byId('media-display');
+  stopViewerMedia();
   if (item.video) {
-    const play = element('button', '', 'video-cover');
-    const poster = element('img');
-    poster.alt = '';
-    poster.src = '/thumb/' + item.id;
-    poster.addEventListener('error', () => { poster.hidden = true; });
-    play.append(poster, element('span', 'Play video'));
-    play.addEventListener('click', () => AndroidTimeline.playVideo(item.id));
-    display.replaceChildren(play);
+    showVideo(display, item);
   } else {
-    const photo = element('img');
-    photo.alt = item.name;
-    photo.addEventListener('error', () => {
-      if (photo.parentElement === display) {
+    const media = element('img');
+    media.alt = item.name;
+    media.addEventListener('error', () => {
+      if (media.parentElement === display) {
         display.replaceChildren(element('p', 'This file could not be displayed. Use Original to open it separately.'));
       }
     });
-    photo.src = mediaSource(item);
-    display.replaceChildren(photo);
+    display.append(media);
+    media.src = mediaSource(item);
   }
   byId('previous').disabled = index === 0;
   byId('next').disabled = index === data.photos.length - 1;
@@ -392,29 +596,36 @@ function stepMedia(delta) {
 
 const walkColors = ['#226046', '#285bb5', '#a13f6c', '#9c4c08', '#7043aa', '#007184', '#aa3630', '#4b671e'];
 const walkColor = index => walkColors[index] ?? `hsl(${Math.round(index * 137.508) % 360} 70% 35%)`;
+const walkMeters = new Intl.NumberFormat(undefined, { style: 'unit', unit: 'meter', maximumFractionDigits: 0 });
+const walkKilometers = new Intl.NumberFormat(undefined, { style: 'unit', unit: 'kilometer', maximumFractionDigits: 2 });
+const walkSpeed = new Intl.NumberFormat(undefined, {
+  style: 'unit', unit: 'kilometer-per-hour', minimumFractionDigits: 1, maximumFractionDigits: 1,
+});
 
-function walkPosition(path, timestamps, map) {
+function walkTrack(path, timestamps, map) {
   const samples = path.flatMap((segment, segmentIndex) => segment.map((point, index) => ({
     point, time: Date.parse(timestamps?.[segmentIndex]?.[index]), startsSegment: index === 0,
   })));
   const first = samples[0];
   const last = samples.at(-1);
-  const timed = last.time > first.time && samples.every(({ time }, index) =>
+  const hasTiming = samples.length > 1 && samples.every(({ time }, index) =>
     Number.isFinite(time) && (index === 0 || time >= samples[index - 1].time));
+  const timed = hasTiming && last.time > first.time;
 
   let distance = 0;
+  let duration = 0;
   samples.forEach((sample, index) => {
-    if (timed) {
-      sample.progress = sample.time - first.time;
-    } else {
-      if (!sample.startsSegment) distance += map.distance(samples[index - 1].point, sample.point);
-      sample.progress = distance;
+    if (!sample.startsSegment) {
+      const previous = samples[index - 1];
+      distance += map.distance(previous.point, sample.point);
+      if (hasTiming) duration += sample.time - previous.time;
     }
+    sample.progress = timed ? sample.time - first.time : distance;
   });
   // A route may consist entirely of stationary samples or isolated points.
   if (!last.progress) samples.forEach((sample, index) => { sample.progress = index; });
 
-  return fraction => {
+  function positionAt(fraction) {
     if (fraction <= 0) return first.point;
     if (fraction >= 1) return last.point;
     const target = fraction * last.progress;
@@ -431,11 +642,34 @@ function walkPosition(path, timestamps, map) {
     if (after.startsSegment) return before.point;
     const offset = (target - before.progress) / (after.progress - before.progress);
     return before.point.map((coordinate, index) => coordinate + offset * (after.point[index] - coordinate));
-  };
+  }
+  return { positionAt, distance, duration: hasTiming ? duration : null };
 }
 
-function drawRoutes(container, status, walks, reset) {
+function formatWalkDuration(milliseconds) {
+  if (milliseconds === null) return 'Unavailable';
+  const seconds = Math.floor(milliseconds / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = String(seconds % 60).padStart(2, '0');
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${remainder}` : `${minutes}:${remainder}`;
+}
+
+function drawRoutes(container, status, walks, reset, photos) {
   const frame = container.parentElement;
+  const header = element('div', '', 'walk-map-header');
+  const stats = element('dl', '', 'walk-stats');
+  const values = ['Distance', 'Duration', 'Average speed'].map(label => {
+    const stat = element('div');
+    const value = element('dd');
+    stat.append(element('dt', label), value);
+    stats.append(stat);
+    return value;
+  });
+  const [distanceValue, durationValue, speedValue] = values;
+  stats.setAttribute('aria-live', 'polite');
+  header.append(stats);
+  frame.before(header);
   const picker = walks.length > 1 ? element('select') : null;
   const scrubber = element('div', '', 'walk-scrubber');
   const range = element('input');
@@ -446,14 +680,30 @@ function drawRoutes(container, status, walks, reset) {
   range.setAttribute('aria-orientation', 'vertical');
   scrubber.append(element('span', 'Start'), range, element('span', 'End'));
   frame.append(scrubber);
+  const touch = matchMedia('(any-pointer: coarse)').matches;
   const map = L.map(container, {
+    dragging: !touch,
+    touchZoom: !touch,
     renderer: L.canvas({ tolerance: 5 }),
-    scrollWheelZoom: true,
+    scrollWheelZoom: !touch,
     wheelPxPerZoomLevel: 110,
     zoomSnap: 0.25,
     zoomDelta: 0.5,
     maxZoom: 19,
   });
+  if (touch) {
+    const toggle = element('button', 'Pan and zoom map', 'map-interaction');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-pressed', 'false');
+    header.append(toggle);
+    toggle.addEventListener('click', () => {
+      const active = toggle.getAttribute('aria-pressed') === 'false';
+      toggle.setAttribute('aria-pressed', String(active));
+      toggle.textContent = active ? 'Done moving map' : 'Pan and zoom map';
+      map.dragging[active ? 'enable' : 'disable']();
+      map.touchZoom[active ? 'enable' : 'disable']();
+    });
+  }
   map.attributionControl.setPrefix(false);
   const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -482,6 +732,19 @@ function drawRoutes(container, status, walks, reset) {
     bounds.extend(line.getBounds());
     return { name, line, start, end, control, path, timestamps };
   });
+  for (const { position: [lon, lat], media, estimated, open } of photos) {
+    const label = media.name + (estimated ? ' (estimated location)' : '');
+    const icon = L.divIcon({
+      className: 'walk-photo-marker',
+      html: mediaTile('span', media),
+      iconSize: [42, 42],
+      iconAnchor: [21, 21],
+    });
+    L.marker([lat, lon], { icon, title: label })
+      .on('add', event => event.target.getElement().setAttribute('aria-label', label))
+      .on('click', open)
+      .addTo(map);
+  }
   const fitOptions = { padding: [24, 24], maxZoom: 17 };
   const positionMarker = L.marker([0, 0], {
     icon: L.divIcon({ className: 'walk-position-marker', iconSize: [18, 18] }),
@@ -514,7 +777,13 @@ function drawRoutes(container, status, walks, reset) {
     walk.line.bringToFront();
     walk.start.bringToFront();
     walk.end.bringToFront();
-    positionAt = walkPosition(walk.path, walk.timestamps, map);
+    const track = walkTrack(walk.path, walk.timestamps, map);
+    positionAt = track.positionAt;
+    distanceValue.textContent = track.distance < 1000
+      ? walkMeters.format(track.distance) : walkKilometers.format(track.distance / 1000);
+    durationValue.textContent = formatWalkDuration(track.duration);
+    speedValue.textContent = track.duration > 0
+      ? walkSpeed.format(track.distance * 3600 / track.duration) : 'Unavailable';
     range.setAttribute('aria-label', walks.length > 1 ? 'Position along ' + walk.name : 'Position along the walk');
     range.value = '0';
     showPosition();
@@ -527,8 +796,10 @@ function drawRoutes(container, status, walks, reset) {
     const target = selected ? selected.line.getBounds() : bounds;
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reveal) {
-      frame.style.scrollMarginTop = detail.querySelector('.detail-header').offsetHeight + 6 + 'px';
-      frame.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+      const stickyHeader = container.closest('dialog')?.querySelector('.detail-header')
+        ?? document.querySelector('.app-header');
+      header.style.scrollMarginTop = stickyHeader.offsetHeight + 6 + 'px';
+      header.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
     }
     map.stop();
     if (reducedMotion) {
@@ -552,7 +823,7 @@ function drawRoutes(container, status, walks, reset) {
     });
     const label = element('label', '', 'walk-picker');
     label.append(element('span', 'Walk to scrub'), picker);
-    frame.before(label);
+    header.append(label);
     picker.addEventListener('change', () => focusWalk(layers[picker.selectedIndex]));
   }
   reset?.addEventListener('click', () => focusWalk(null, true));
@@ -562,7 +833,7 @@ function drawRoutes(container, status, walks, reset) {
   return map;
 }
 
-function renderWalkMap(content, walks, footer, reset = null) {
+function renderWalkMap(content, walks, footer, reset = null, photos = []) {
   const map = element('div', '', 'route-map');
   map.setAttribute('aria-label', walks.length > 1 ? 'Walking routes map' : 'Walking route map');
   map.setAttribute('role', 'region');
@@ -571,43 +842,75 @@ function renderWalkMap(content, walks, footer, reset = null) {
   const frame = element('div', '', 'walk-map-frame');
   frame.append(map);
   content.replaceChildren(frame, status, ...footer);
-  return drawRoutes(map, status, walks, reset);
+  return drawRoutes(map, status, walks, reset, photos);
 }
 
-async function showDayWalks(content, routes, hash) {
-  const results = await Promise.allSettled(routes.map(route => get('/api/route/' + route.id)));
-  if (location.hash.slice(1) !== hash || !detail.open) return;
-  const legend = element('ul', '', 'walk-legend');
-  const walks = [];
-  routes.forEach((route, index) => {
-    const row = element('li');
-    const details = link(route.name, 'route=' + route.id);
-    const result = results[index];
-    if (result.status === 'fulfilled') {
-      const color = walkColor(index);
-      const control = element('button', route.name, 'walk-focus');
-      control.type = 'button';
-      control.setAttribute('aria-pressed', 'false');
-      const swatch = element('span', '', 'walk-swatch');
-      swatch.setAttribute('aria-hidden', 'true');
-      swatch.style.backgroundColor = color;
-      control.prepend(swatch);
-      walks.push({ ...result.value, color, control });
-      row.append(control);
-      details.textContent = 'Details';
-      details.setAttribute('aria-label', 'Details for ' + route.name);
-    }
-    row.append(details);
-    legend.append(row);
+function walkMarkers(date, day, photos) {
+  const visible = visibleMedia(day);
+  const indices = new Map(visible.photos.map((media, index) => [media.id, index]));
+  return photos.flatMap(({ id, position, estimated }) => {
+    const index = indices.get(id);
+    if (index === undefined) return [];
+    return [{ position, media: visible.photos[index], estimated,
+      open: () => showWalkPhoto(date, visible, index) }];
   });
-  const unavailable = element('p', 'Some walk routes could not be loaded.', 'map-status');
-  unavailable.hidden = walks.length === routes.length;
-  if (walks.length) {
-    const reset = element('button', 'Show all walks', 'walk-reset');
+}
+
+function renderDayWalks(content, date, day, { routes, photos }) {
+  const legend = element('ul', '', 'walk-legend');
+  const walks = routes.map((route, index) => {
+    const row = element('li');
+    const color = walkColor(index);
+    const control = element('button', route.name, 'walk-focus');
+    control.type = 'button';
+    control.setAttribute('aria-pressed', 'false');
+    const swatch = element('span', '', 'walk-swatch');
+    swatch.setAttribute('aria-hidden', 'true');
+    swatch.style.backgroundColor = color;
+    control.prepend(swatch);
+    const details = link('Details', 'route=' + route.id);
+    details.setAttribute('aria-label', 'Details for ' + route.name);
+    row.append(control, details);
+    legend.append(row);
+    return { ...route, color, control };
+  });
+  if (!walks.length) {
+    content.replaceChildren(element('p', 'No walks available for this date.'));
+    return;
+  }
+  const reset = walks.length > 1 ? element('button', 'Show all walks', 'walk-reset') : null;
+  if (reset) {
     reset.type = 'button';
     reset.disabled = true;
-    routeMap = renderWalkMap(content, walks, [unavailable, reset, legend], reset);
-  } else content.replaceChildren(unavailable, legend);
+  }
+  const footer = reset ? [reset, legend] : [legend];
+  return renderWalkMap(content, walks, footer, reset, walkMarkers(date, day, photos));
+}
+
+async function fillWalks(node) {
+  const preview = node.querySelector('.walk-preview');
+  preview.setAttribute('aria-busy', 'true');
+  const { date, route } = node.dataset;
+  try {
+    const data = date
+      ? await Promise.all([loadDay(date), loadWalks(date)])
+      : await get('/api/route/' + encodeURIComponent(route));
+    if (!node.isConnected || inlineWalkMaps.has(node)) return;
+    if (timelinePanel.hidden) {
+      if (node.classList.contains('timeline-day')) return;
+      dayObserver.observe(node);
+      return;
+    }
+    if (!preview.getClientRects().length) return;
+    const map = date
+      ? renderDayWalks(preview, date, ...data)
+      : renderWalkMap(preview, [{ ...data, color: walkColor(0) }], []);
+    if (map) inlineWalkMaps.set(node, map);
+  } catch (error) {
+    preview.replaceChildren(element('p', error.message));
+  } finally {
+    preview.removeAttribute('aria-busy');
+  }
 }
 
 async function showDetail() {
@@ -632,13 +935,16 @@ async function showDetail() {
       const route = await get('/api/route/' + encodeURIComponent(value));
       if (location.hash.slice(1) !== hash || !detail.open) return;
       title.textContent = route.name;
-      const download = element('a', 'Download original route');
-      download.href = '/route-file/' + route.id;
-      download.download = route.filename;
-      download.addEventListener('click', saveOriginal);
-      const paragraph = element('p');
-      paragraph.append(download);
-      routeMap = renderWalkMap(content, [{ ...route, color: walkColor(0) }], [paragraph]);
+      const downloads = (route.parts ?? [route]).map(recording => {
+        const label = route.parts ? 'Download ' + recording.name : 'Download original route';
+        const download = element('a', label);
+        download.href = '/route-file/' + recording.id;
+        download.download = recording.filename;
+        const paragraph = element('p');
+        paragraph.append(download);
+        return paragraph;
+      });
+      routeMap = renderWalkMap(content, [{ ...route, color: walkColor(0) }], downloads);
       return;
     }
     const day = await loadDay(encodeURIComponent(value));
@@ -649,7 +955,9 @@ async function showDetail() {
     } else if (day.routes.length === 1) {
       location.replace('#route=' + day.routes[0].id);
     } else if (day.routes.length) {
-      await showDayWalks(content, day.routes, hash);
+      const walks = await loadWalks(value);
+      if (location.hash.slice(1) !== hash || !detail.open) return;
+      routeMap = renderDayWalks(content, value, day, walks);
     } else {
       content.replaceChildren(element('p', 'No walks for this date.'));
     }
@@ -658,13 +966,86 @@ async function showDetail() {
   }
 }
 
-document.querySelectorAll('nav button').forEach(button => button.addEventListener('click', () => {
-  currentView = button.dataset.view;
-  document.querySelectorAll('nav button').forEach(item => item.removeAttribute('aria-current'));
-  button.setAttribute('aria-current', 'page');
-  if (library) renderView();
-  window.scrollTo(0, 0);
-}));
+function focusCalendar() {
+  if (!calendarPanel.hidden) {
+    calendarFrame.contentDocument?.dispatchEvent(new Event('calendar-tab-entered'));
+  }
+}
+
+calendarFrame.addEventListener('load', focusCalendar);
+function dismissCalendarPanel() {
+  if (calendarPanel.hidden) return false;
+  return calendarFrame.contentDocument?.dispatchEvent(new Event('calendar-dismiss-panel', { cancelable: true })) === false;
+}
+
+document.addEventListener('click', event => {
+  if (document.querySelector('dialog:modal')) return;
+  for (const section of timeline.querySelectorAll('.day-disclosure[open]')) {
+    if (!section.contains(event.target)) section.open = false;
+  }
+  if (!calendarPanel.hidden && !calendarPanel.contains(event.target)) {
+    dismissCalendarPanel();
+  }
+}, { capture: true });
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  const modal = document.activeElement?.closest('dialog:modal')
+    ?? [...document.querySelectorAll('dialog:modal')].at(-1);
+  const section = document.activeElement?.closest('.day-disclosure[open]');
+  if (modal) {
+    if (modal.requestClose) modal.requestClose();
+    else modal.close();
+  } else if (section) {
+    section.open = false;
+    section.querySelector('summary').focus();
+  } else if (!dismissCalendarPanel()) {
+    return;
+  }
+  event.preventDefault();
+}, { capture: true });
+
+function updatePanel() {
+  const isCalendar = location.hash === '#calendar';
+  const activeTab = isCalendar ? 'Calendar' : labels[currentView];
+  document.title = activeTab === 'Timeline' ? 'Life Timeline' : `${activeTab} · Life Timeline`;
+  for (const control of [...viewButtons, calendarTab]) {
+    const active = isCalendar ? control === calendarTab : control.dataset.view === currentView;
+    if (active) control.setAttribute('aria-current', 'page');
+    else control.removeAttribute('aria-current');
+  }
+  if (timelinePanel.hidden === isCalendar) return;
+  if (isCalendar) timelineScroll = window.scrollY;
+  timelinePanel.hidden = isCalendar;
+  calendarPanel.hidden = !isCalendar;
+  document.body.classList.toggle('calendar-active', isCalendar);
+  if (isCalendar) {
+    if (calendarFrame.hasAttribute('src')) {
+      focusCalendar();
+    } else {
+      calendarFrame.src = '/calendar/';
+    }
+  } else {
+    window.scrollTo(0, timelineScroll);
+    updatePhotoStreak();
+    for (const map of inlineWalkMaps.values()) map.invalidateSize({ pan: false });
+    for (const preview of timeline.querySelectorAll('.day-disclosure[open] .walk-preview:empty')) {
+      fillWalks(preview.closest('.timeline-day'));
+    }
+  }
+}
+
+function selectTimelineView(view, preferredMonth) {
+  const changedView = currentView !== view;
+  currentView = view;
+  if (location.hash === '#calendar') history.replaceState(null, '', location.pathname);
+  updatePanel();
+  if (library && (changedView || preferredMonth)) renderView(preferredMonth);
+  if (changedView) window.scrollTo(0, 0);
+}
+
+for (const button of viewButtons) {
+  button.addEventListener('click', () => selectTimelineView(button.dataset.view));
+}
 select.addEventListener('change', () => jumpToMonth(select.selectedIndex));
 sort.addEventListener('change', () => {
   localStorage.setItem('timeline-order', sort.value);
@@ -750,7 +1131,9 @@ viewer.addEventListener('keydown', event => {
     stepMedia(event.key === 'ArrowLeft' ? -1 : 1);
   }
 });
-viewer.addEventListener('close', () => byId('media-display').replaceChildren());
+viewer.addEventListener('close', () => {
+  if (!viewer.open) stopViewerMedia();
+});
 byId('previous').onclick = () => stepMedia(-1);
 byId('next').onclick = () => stepMedia(1);
 detail.addEventListener('close', () => {
@@ -759,50 +1142,90 @@ detail.addEventListener('close', () => {
   routeMap = undefined;
   if (location.hash.slice(1) === detailHash) history.replaceState(null, '', location.pathname);
 });
-window.addEventListener('hashchange', showDetail);
+window.addEventListener('hashchange', () => {
+  updatePanel();
+  showDetail();
+});
 
 const appearance = byId('appearance');
 const themeMode = byId('theme-mode');
 const darkMode = byId('dark-mode-button');
-const colorFields = [
-  [byId('theme-background'), '--surface', '#181d1b'],
-  [byId('theme-text'), '--ink', '#e7ede8'],
-  [byId('theme-accent'), '--green', '#9bd4b2'],
-];
-const fontField = byId('theme-font');
-themeMode.value = localStorage.getItem('theme-mode') === 'dark' ? 'dark' : 'light';
-const colorKey = input => themeMode.value === 'dark' ? input.id + '-dark' : input.id;
 
-function loadPalette() {
-  darkMode.setAttribute('aria-pressed', String(themeMode.value === 'dark'));
-  for (const [input, , darkDefault] of colorFields) {
-    const defaults = themeMode.value === 'dark' ? darkDefault : input.defaultValue;
-    input.value = localStorage.getItem(colorKey(input)) ?? defaults;
+window.handleAndroidBack = () => {
+  const dismiss = doc => {
+    const modal = doc.activeElement?.closest('dialog:modal') ?? [...doc.querySelectorAll('dialog:modal')].at(-1);
+    if (!modal) return false;
+    if (modal.requestClose) modal.requestClose();
+    else modal.close();
+    return true;
+  };
+  if (dismiss(document)) return true;
+  if (calendarPanel.hidden) {
+    if (currentView === 'timeline') return false;
+    selectTimelineView('timeline');
+    return true;
   }
+  const calendar = calendarFrame.contentDocument;
+  if (calendar && dismiss(calendar)) return true;
+  if (dismissCalendarPanel()) return true;
+  selectTimelineView(currentView);
+  return true;
+};
+const accentField = byId('theme-accent');
+const contrastMessage = byId('appearance-contrast');
+const colorFields = appearanceColors.map(field => [field, byId(field.key)]);
+const fontField = byId(themeFontKey);
+
+function loadAppearanceFields() {
+  const saved = readAppearance();
+  themeMode.value = saved.mode;
+  darkMode.setAttribute('aria-pressed', String(saved.mode === 'dark'));
+  fontField.value = saved.font;
+  for (const [field, input] of colorFields) input.value = saved.colors[field.key];
+  previewAppearance();
 }
 
-function applyAppearance() {
-  const styles = document.documentElement.style;
-  for (const [input, property] of colorFields) styles.setProperty(property, input.value);
-  const [red, green, blue] = colorFields[0][0].value.slice(1).match(/../g).map(hex => parseInt(hex, 16));
-  const dark = red * 0.299 + green * 0.587 + blue * 0.114 < 128;
-  styles.colorScheme = dark ? 'dark' : 'light';
-  window.AndroidTimeline?.theme(colorFields[0][0].value, dark);
-  const font = fontField.value.trim() || fontField.defaultValue;
-  styles.setProperty('--font-family', `${CSS.escape(font)}, "DejaVu Sans Mono", monospace`);
+function previewAppearance() {
+  const colors = Object.fromEntries(colorFields.map(([field, input]) => [field.key, input.value]));
+  const appearance = { mode: themeMode.value, font: fontField.value, colors };
+  applyAppearance(appearance);
+  calendarFrame.contentDocument?.dispatchEvent(new CustomEvent('calendar-appearance-preview', { detail: appearance }));
+  AndroidTimeline.theme(colors['theme-background'], colorContrast(colors['theme-background'], '#ffffff') > colorContrast(colors['theme-background'], '#000000'));
+  contrastMessage.hidden = ['theme-background', 'theme-panel'].every(
+    key => colorContrast(colors['theme-text'], colors[key]) >= 4.5,
+  );
 }
 
-for (const [input] of colorFields) {
-  input.addEventListener('input', applyAppearance);
-  input.addEventListener('change', () => localStorage.setItem(colorKey(input), input.value));
+function updateAccent() {
+  accentField.value = themeAccent(readAccentSettings());
+  applyAccent(accentField.value);
 }
-fontField.value = localStorage.getItem(fontField.id) ?? fontField.defaultValue;
-fontField.addEventListener('input', applyAppearance);
-fontField.addEventListener('change', () => localStorage.setItem(fontField.id, fontField.value));
+
+function saveAccent(color) {
+  const accent = readAccentSettings();
+  if (color) accent.themeColors[accent.theme] = color;
+  else delete accent.themeColors[accent.theme];
+  localStorage.setItem(calendarPreferencesKey, JSON.stringify({ ...readCalendarPreferences(), ...accent }));
+  updateAccent();
+}
+
+accentField.addEventListener('input', () => applyAccent(accentField.value));
+accentField.addEventListener('change', () => saveAccent(accentField.value));
+window.addEventListener('storage', event => {
+  if (event.key === calendarPreferencesKey || event.key === null) updateAccent();
+  if (isAppearanceStorageKey(event.key)) loadAppearanceFields();
+});
+updateAccent();
+
+for (const [field, input] of colorFields) {
+  input.addEventListener('input', previewAppearance);
+  input.addEventListener('change', () => localStorage.setItem(appearanceColorKey(field, themeMode.value), input.value));
+}
+fontField.addEventListener('input', previewAppearance);
+fontField.addEventListener('change', () => localStorage.setItem(themeFontKey, fontField.value.trim()));
 function saveThemeMode() {
-  localStorage.setItem(themeMode.id, themeMode.value);
-  loadPalette();
-  applyAppearance();
+  localStorage.setItem(themeModeKey, themeMode.value);
+  loadAppearanceFields();
 }
 
 themeMode.addEventListener('change', saveThemeMode);
@@ -810,45 +1233,51 @@ darkMode.addEventListener('click', () => {
   themeMode.value = themeMode.value === 'dark' ? 'light' : 'dark';
   saveThemeMode();
 });
-loadPalette();
-applyAppearance();
+loadAppearanceFields();
 byId('appearance-button').addEventListener('click', () => appearance.showModal());
 byId('reset-appearance').addEventListener('click', () => {
-  for (const [input] of colorFields) localStorage.removeItem(colorKey(input));
-  localStorage.removeItem(fontField.id);
-  fontField.value = fontField.defaultValue;
-  loadPalette();
-  applyAppearance();
+  for (const [field] of colorFields) localStorage.removeItem(appearanceColorKey(field, themeMode.value));
+  localStorage.removeItem(themeFontKey);
+  saveAccent();
+  loadAppearanceFields();
 });
 
+byId('sync-photos').addEventListener('click', () => {
+  AndroidTimeline.syncPhotos();
+});
 byId('library-sources').addEventListener('click', () => AndroidTimeline.sources());
 
-function saveOriginal(event) {
+document.addEventListener('click', event => {
+  const original = event.target.closest('a[download]');
+  if (!original) return;
   event.preventDefault();
-  AndroidTimeline.download(event.currentTarget.href);
-}
+  AndroidTimeline.download(original.href);
+});
 
-byId('media-original').addEventListener('click', saveOriginal);
-window.refreshTimeline = () => {
-  dayData.clear();
-  start();
-};
+let refreshTimer;
+window.refreshTimeline = start;
 
 async function start() {
+  clearTimeout(refreshTimer);
   loading = true;
   try {
     const summary = await get('/api/summary');
     if (summary.loading) {
-      setTimeout(start, 1000);
+      refreshTimer = setTimeout(start, 1000);
       return;
     }
+    const position = timelinePanel.hidden ? timelineScroll : window.scrollY;
+    dayData.clear();
+    walkData.clear();
     library = summary;
-    renderView();
+    renderView(select.value);
+    if (!timelinePanel.hidden) window.scrollTo(0, position);
     loading = false;
     showDetail();
   } catch {
     byId('status').textContent = 'Could not load the timeline. Retrying…';
-    setTimeout(start, 3000);
+    refreshTimer = setTimeout(start, 3000);
   }
 }
+updatePanel();
 start();
