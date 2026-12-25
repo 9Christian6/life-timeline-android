@@ -265,25 +265,30 @@ final class TimelineLibrary {
         }
     }
 
-    static TimelineLibrary scan(Context context, Path journal, Path routes, Path desktop) {
+    static TimelineLibrary syncMedia(Context context) {
         TimelineLibrary result = new TimelineLibrary();
+        result.scanMedia(context, null);
+        return result;
+    }
+
+    private void scanMedia(Context context, Path desktop) {
         if (hasPhotoAccess(context)) {
             try {
                 if (hasMediaAccess(context, Manifest.permission.READ_MEDIA_IMAGES)) {
-                    result.readMedia(context.getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false);
+                    readMedia(context.getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false);
                 }
                 if (hasMediaAccess(context, Manifest.permission.READ_MEDIA_VIDEO)) {
-                    result.readMedia(context.getContentResolver(), MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true);
+                    readMedia(context.getContentResolver(), MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true);
                 }
                 if (desktop != null) {
                     try {
-                        writeExport(desktop.getParent(), "phone-photo-days.json", result.photoDays().toString());
+                        writeExport(desktop.getParent(), "phone-photo-days.json", photoDays().toString());
                     } catch (IOException | RuntimeException error) {
-                        result.warnings.add("Could not prepare photo dates for desktop USB sync.");
+                        warnings.add("Could not prepare photo dates for desktop USB sync.");
                     }
                 }
             } catch (RuntimeException error) {
-                result.warnings.add("Some photos or videos could not be read.");
+                warnings.add("Some photos or videos could not be read.");
             }
             if (Build.VERSION.SDK_INT >= 34
                     && context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
@@ -292,11 +297,16 @@ final class TimelineLibrary {
                         != PackageManager.PERMISSION_GRANTED
                         || context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
                         != PackageManager.PERMISSION_GRANTED)) {
-                result.warnings.add("Photo or video access is limited to selected items. Use Library sources to change access.");
+                warnings.add("Photo or video access is limited to selected items. Use Library sources to change access.");
             }
         } else {
-            result.warnings.add("Use Library sources to allow access to photos and videos.");
+            warnings.add("Use Library sources to allow access to photos and videos.");
         }
+    }
+
+    static TimelineLibrary scan(Context context, Path journal, Path routes, Path desktop) {
+        TimelineLibrary result = new TimelineLibrary();
+        result.scanMedia(context, desktop);
 
         result.readRoutes(context.getFilesDir().toPath().resolve("walks"));
         result.readRoutes(routes);

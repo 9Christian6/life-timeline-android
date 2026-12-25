@@ -431,6 +431,7 @@ public final class WalkService extends Service implements LocationListener {
             CalendarExport.schedule(this);
             savedWalkRevision++;
             RecordedWalkExport.request(this);
+            LifeTimelineSync.requestCatalog(this);
             signalChange();
         } catch (IOException error) {
             if (stopped) Log.w("LocationTracker", "Could not save the completed walk", error);

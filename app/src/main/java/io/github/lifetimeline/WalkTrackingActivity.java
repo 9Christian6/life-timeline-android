@@ -272,6 +272,7 @@ public final class WalkTrackingActivity extends Activity {
         // Keep the merge durable even if the app closes immediately after confirmation.
         if (change.commit()) {
             WalkService.savedWalkRevision++;
+            LifeTimelineSync.requestCatalog(this);
             refresh();
         } else {
             Toast.makeText(this, R.string.merge_failed, Toast.LENGTH_LONG).show();

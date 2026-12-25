@@ -30,6 +30,8 @@
         <service android:name=".WalkService" android:exported="false" android:foregroundServiceType="location" />
         <service android:name=".CalendarExportJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".LifeTimelineSyncJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name=".WalkService$MotionReceiver" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true"
             android:windowSoftInputMode="adjustResize"

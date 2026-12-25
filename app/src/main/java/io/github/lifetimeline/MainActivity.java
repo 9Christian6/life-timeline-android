@@ -103,6 +103,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        LifeTimelineSync.schedule(this);
         calendarAccounts = new CalendarAccountStore(this);
         journal = getFilesDir().toPath().resolve("journal.txt");
         walks = getFilesDir().toPath().resolve("routes");
@@ -340,7 +341,7 @@ public final class MainActivity extends Activity {
     }
 
     private void sources() {
-        String[] actions = {"Choose photo access", "Import journal", "Import walk files", "Refresh library", "Set up FolderSync"};
+        String[] actions = {"Choose photo access", "Import journal", "Import walk files", "Refresh library", "Set up FolderSync", "Pi library sync"};
         new AlertDialog.Builder(this).setTitle("Library sources").setItems(actions, (dialog, selected) -> {
             switch (selected) {
                 case 0 -> requestPhotos();
@@ -348,6 +349,7 @@ public final class MainActivity extends Activity {
                 case 2 -> choose(WALKS, "*/*", true);
                 case 3 -> refresh();
                 case 4 -> configureFolderSync();
+                case 5 -> LifeTimelineSync.show(this);
             }
         }).setNegativeButton(android.R.string.cancel, null).show();
     }
@@ -386,6 +388,7 @@ public final class MainActivity extends Activity {
     }
 
     private void syncPhotos() {
+        if (LifeTimelineSync.configured(this)) { LifeTimelineSync.show(this); return; }
         Uri uri = folderSyncUri(getPreferences(MODE_PRIVATE).getString("folder-sync-link", ""));
         if (uri == null) {
             configureFolderSync();
