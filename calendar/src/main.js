@@ -1,0 +1,1474 @@
+import { Calendar, createPlugin } from '@fullcalendar/core'
+import enGbLocale from '@fullcalendar/core/locales/en-gb'
+import dayGridPlugin from '@fullcalendar/daygrid'
+import timeGridPlugin from '@fullcalendar/timegrid'
+import interactionPlugin from '@fullcalendar/interaction'
+import ICAL from 'ical.js'
+import { parseCalendar } from './ical-calendar.js'
+import './style.css'
+import { adjustedEndForStart, adjustedAllDayEnd, addCalendarDays } from './event-duration.js'
+import { simpleRecurrence } from './recurrence.js'
+import { copyEventCalendar } from './copy-event.js'
+import { attachCalendarSwipe } from './calendar-swipe.js'
+import { applyScopedRecurrence } from './scoped-recurrence.js'
+import { syncedEventColor, oneCalendarColorChanges } from './onecalendar-colors.js'
+import { appendHistory, changeHistory, completeHistory, historyTarget } from './history.js'
+import {
+  applyAccent, applyAppearance, calendarPreferencesKey, isAppearanceStorageKey,
+  normalizeAccent, readAccentSettings, readAppearance, readCalendarPreferences, themeAccent, themeDefaults
+} from '../../app/src/main/assets/web/appearance.js'
+
+const $ = selector => document.querySelector(selector)
+const status = $('#status')
+const login = $('#login')
+const loginError = $('#login-error')
+const editor = $('#editor')
+const form = $('#event-form')
+const settings = $('#settings')
+const preferencesForm = $('#preferences-form')
+const settingsMessage = $('#settings-message')
+const legacyCredentialsKey = 'calendarCredentials'
+function calendarAccount() {
+  const saved = JSON.parse(AndroidTimeline.savedCalendarAccount())
+  try {
+    return saved || JSON.parse(sessionStorage.getItem(legacyCredentialsKey) || 'null')
+  } catch {
+    return saved
+  }
+}
+const serverKey = 'rustical-server'
+const loginForm = $('#login-form')
+$('#cancel-login').onclick = () => login.close()
+const defaultPreferences = { firstDay: 1, hourCycle: '24', weekends: true, eventColors: true }
+let preferences = { ...defaultPreferences, ...readCalendarPreferences(), ...readAccentSettings() }
+if (![0, 1, 6].includes(preferences.firstDay)) preferences.firstDay = defaultPreferences.firstDay
+if (!['12', '24'].includes(preferences.hourCycle)) preferences.hourCycle = defaultPreferences.hourCycle
+if (typeof preferences.weekends !== 'boolean') preferences.weekends = defaultPreferences.weekends
+if (typeof preferences.eventColors !== 'boolean') preferences.eventColors = defaultPreferences.eventColors
+function applyCalendarAccent() {
+  applyAccent(themeAccent(preferences))
+}
+
+applyCalendarAccent()
+applyAppearance(readAppearance())
+document.addEventListener('calendar-appearance-preview', event => applyAppearance(event.detail))
+window.addEventListener('storage', event => {
+  if (event.key === calendarPreferencesKey || event.key === null) {
+    Object.assign(preferences, readAccentSettings())
+    applyCalendarAccent()
+  }
+  if (isAppearanceStorageKey(event.key)) applyAppearance(readAppearance())
+})
+let auth = calendarAccount()
+loginForm.elements.server.value = auth?.server || localStorage.getItem(serverKey) || ''
+loginForm.elements.username.value = auth?.username || ''
+const signIn = $('#calendar-sign-in')
+const retryConnection = $('#retry-calendar')
+
+function updateAccountActions() {
+  signIn.hidden = Boolean(auth)
+  for (const control of document.querySelectorAll('[data-requires-account]')) control.hidden = !auth
+}
+
+updateAccountActions()
+let collections = []
+let selectedEvent = null
+const draftThemeColors = new Map()
+
+let historyBusy = false
+let historyAvailable = true
+function historyAccount() {
+  return `${auth.server}/caldav/principal/${encodeURIComponent(auth.username)}/`
+}
+
+async function updateHistoryButtons() {
+  if (!auth || historyBusy || !historyAvailable) {
+    $('#undo-event').disabled = true; $('#redo-event').disabled = true
+    return
+  }
+  try {
+    const account = await historyAccount()
+    const result = await changeHistory(entries => ({
+      undo: Boolean(historyTarget(entries, account)),
+      redo: Boolean(historyTarget(entries, account, true))
+    }))
+    $('#undo-event').disabled = !result.undo
+    $('#redo-event').disabled = !result.redo
+  } catch (error) {
+    historyAvailable = false
+    $('#undo-event').disabled = true; $('#redo-event').disabled = true
+    status.textContent = `Event history unavailable: ${error.message}`
+  }
+}
+
+async function recordEventChange(href, before, after, etag) {
+  try {
+    const entry = { id: newId(), account: await historyAccount(), href, before, after, etag }
+    const saved = await changeHistory(entries => {
+      const next = appendHistory(entries, entry)
+      entries.splice(0, entries.length, ...next)
+      return next.some(item => item.id === entry.id)
+    })
+    await updateHistoryButtons()
+    if (!saved) return 'This event change exceeds the history size limit and cannot be undone.'
+    if (after !== null && !etag) return 'The server did not provide an event version; this change cannot be undone safely.'
+    return ''
+  } catch (error) {
+    historyAvailable = false
+    await updateHistoryButtons()
+    return `Event change saved, but history could not be recorded: ${error.message}`
+  }
+}
+
+async function applyEventHistory(redo) {
+  if (historyBusy || !auth) return
+  historyBusy = true
+  await updateHistoryButtons()
+  try {
+    const account = await historyAccount()
+    const entry = await changeHistory(entries => historyTarget(entries, account, redo))
+    if (!entry) return
+    const target = redo ? entry.after : entry.before
+    const current = redo ? entry.before : entry.after
+    if (current !== null && !entry.etag) throw new Error('The server did not provide an event version')
+    const response = target === null
+      ? await request(entry.href, { method: 'DELETE', headers: { 'If-Match': entry.etag } })
+      : await request(entry.href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', ...(current === null ? { 'If-None-Match': '*' } : { 'If-Match': entry.etag }) }, body: target })
+    const etag = target === null ? null : response.headers.get('ETag')
+    await changeHistory(entries => completeHistory(entries, entry.id, redo, etag))
+    refreshCalendars()
+    status.textContent = `${redo ? 'Redid' : 'Undid'} event change.`
+  } catch (error) {
+    status.textContent = `Could not ${redo ? 'redo' : 'undo'} event change: ${error.message}`
+  } finally {
+    historyBusy = false
+    await updateHistoryButtons()
+  }
+}
+$('#undo-event').addEventListener('click', () => applyEventHistory(false))
+$('#redo-event').addEventListener('click', () => applyEventHistory(true))
+
+function authorization() {
+  return `Basic ${btoa(unescape(encodeURIComponent(`${auth.username}:${auth.token}`)))}`
+}
+
+const pendingRequests = new Map()
+window.completeCalendarRequest = (id, result) => {
+  const resolve = pendingRequests.get(id)
+  if (resolve) resolve(result)
+}
+
+function serverAddress(value) {
+  let url
+  try { url = new URL(value.trim()) } catch { /* Report the same validation message below. */ }
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Enter the HTTPS address of your RustiCal server without a path.')
+  }
+  return url.origin
+}
+
+async function request(path, options = {}) {
+  const url = new URL(path, auth.server)
+  if (url.origin !== auth.server) throw new Error('Invalid calendar address')
+  const id = crypto.randomUUID()
+  const headers = new Headers(options.headers || {})
+  if (auth.token) headers.set('Authorization', authorization())
+  try {
+    const result = await new Promise(resolve => {
+      pendingRequests.set(id, resolve)
+      AndroidTimeline.calendarRequest(id, auth.server, url.pathname + url.search, options.method || 'GET',
+        JSON.stringify(Object.fromEntries(headers)), options.body || '')
+    })
+    if (result.error) throw new Error(result.error)
+    if (result.status < 200 || result.status >= 300) {
+      const error = new Error(`Calendar server returned ${result.status}`)
+      error.status = result.status
+      throw error
+    }
+    return { text: async () => result.body, headers: new Headers(result.headers) }
+  } finally {
+    pendingRequests.delete(id)
+  }
+}
+
+function elements(node, namespace, name) {
+  return Array.from(node.getElementsByTagNameNS(namespace, name))
+}
+const dav = 'DAV:'
+const caldav = 'urn:ietf:params:xml:ns:caldav'
+
+async function loadCalendars() {
+  const previous = new Map(collections.map(collection => [collection.href, collection.enabled]))
+  const user = encodeURIComponent(auth.username)
+  const response = await request(`/caldav/principal/${user}/`, {
+    method: 'PROPFIND', headers: { Depth: '1', 'Content-Type': 'application/xml' },
+    body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:displayname/><d:resourcetype/></d:prop></d:propfind>'
+  })
+  const xml = new DOMParser().parseFromString(await response.text(), 'application/xml')
+  collections = elements(xml, dav, 'response').filter(item => elements(item, caldav, 'calendar').length).map(item => {
+    const href = elements(item, dav, 'href')[0].textContent
+    const older = href.includes('/recovered-57e7dc08/')
+    return { href, name: elements(item, dav, 'displayname')[0]?.textContent || (older ? 'Older calendar copy' : href.includes('/recovered-2250e733/') ? 'Personal (recovered)' : decodeURIComponent(href.split('/').filter(Boolean).at(-1))), enabled: previous.has(href) ? previous.get(href) : !older }
+  })
+  const list = $('#calendars')
+  list.replaceChildren()
+  form.elements.calendar.replaceChildren()
+  for (const collection of collections) {
+    const label = document.createElement('label')
+    const checkbox = document.createElement('input')
+    checkbox.type = 'checkbox'; checkbox.checked = collection.enabled
+    checkbox.addEventListener('change', () => { collection.enabled = checkbox.checked; refreshCalendars() })
+    label.append(checkbox, document.createTextNode(collection.name))
+    list.append(label)
+    form.elements.calendar.add(new Option(collection.name, collection.href))
+  }
+  if (!collections.length) status.textContent = 'No calendars found. Create one in Calendar settings.'
+  renderSettingsCalendars()
+}
+
+function toIcalUtc(date) {
+  return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
+}
+
+// Canvas resolves iCalendar color names to opaque RGB values for contrast calculation.
+const colorContext = document.createElement('canvas').getContext('2d')
+function normalizeEventColor(value) {
+  if (typeof value !== 'string' || !colorContext) return null
+  const color = value.trim()
+  if (!/^(?:[a-z]+|#[0-9a-f]{6}|#[0-9a-f]{3})$/i.test(color) || !CSS.supports('color', color) || color.toLowerCase() === 'transparent') return null
+  colorContext.fillStyle = '#000000'
+  colorContext.fillStyle = color
+  const normalized = colorContext.fillStyle
+  return /^#[0-9a-f]{6}$/i.test(normalized) ? normalized : null
+}
+
+function componentColor(component, fallback) {
+  const value = name => component.getFirstPropertyValue(name) ?? fallback?.getFirstPropertyValue(name)
+  return syncedEventColor(value('color'), value('x-onecal-categoryid'), value('x-rustical-onecal-categoryid'))
+}
+
+function eventColor(component, fallback) {
+  if (!preferences.eventColors) return {}
+  const normalized = normalizeEventColor(componentColor(component, fallback))
+  if (!normalized) return {}
+  return { backgroundColor: `color-mix(in srgb, ${normalized} var(--event-fill-strength), var(--theme-surface))`, borderColor: normalized }
+}
+
+async function getEvents(range, search = false) {
+  const events = []
+  for (const collection of collections.filter(c => c.enabled)) {
+    const query = `<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">${range ? `<c:time-range start="${toIcalUtc(range.start)}" end="${toIcalUtc(range.end)}"/>` : ''}</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`
+    const response = await request(collection.href, { method: 'REPORT', headers: { Depth: '1', 'Content-Type': 'application/xml' }, body: query })
+    const xml = new DOMParser().parseFromString(await response.text(), 'application/xml')
+    for (const item of elements(xml, dav, 'response')) {
+      const data = elements(item, caldav, 'calendar-data')[0]?.textContent
+      if (!data) continue
+      const href = elements(item, dav, 'href')[0]?.textContent
+      const etag = elements(item, dav, 'getetag')[0]?.textContent
+      try {
+        const component = parseCalendar(data)
+        const subevents = component.getAllSubcomponents('vevent')
+        const masterComponent = subevents.find(event => !event.hasProperty('recurrence-id'))
+        if (!masterComponent) continue
+        const event = new ICAL.Event(masterComponent)
+        for (const exception of subevents.filter(value => value.hasProperty('recurrence-id'))) event.relateException(new ICAL.Event(exception))
+        const recurring = event.isRecurring()
+        const add = (start, end, source = masterComponent, occurrenceId = null) => events.push({ ...eventColor(source, masterComponent), title: source.getFirstPropertyValue('summary') ?? event.summary ?? '(No title)', start: start.toJSDate(), end: end.toJSDate(), allDay: start.isDate, editable: !start.isDate, extendedProps: { href, etag, data, recurring, occurrenceId, eventColor: componentColor(source, masterComponent), collection: collection.href, location: source.getFirstPropertyValue('location') ?? event.location ?? '', description: source.getFirstPropertyValue('description') ?? event.description ?? '' } })
+        if (recurring && !search) {
+          const iterator = event.iterator()
+          let occurrence, count = 0
+          while ((occurrence = iterator.next()) && count++ < 50000) {
+            if (occurrence.toJSDate() >= range.end) break
+            const details = event.getOccurrenceDetails(occurrence)
+            if (details.endDate.toJSDate() > range.start) add(details.startDate, details.endDate, details.item.component, occurrence.toString())
+          }
+        } else if (event.startDate && event.endDate) add(event.startDate, event.endDate)
+      } catch (error) { console.error('Unable to display a calendar event', error) }
+    }
+  }
+  return events
+}
+
+const narrowCalendar = matchMedia('(max-width: 800px)')
+const fullToolbar = { left: 'prev,next today', center: 'title', right: 'dayGridMonth,timeGridWeek,timeGridDay' }
+const dateButton = $('#calendar-date')
+const viewButtons = [...document.querySelectorAll('[data-calendar-view]')]
+const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+const calendarMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' })
+
+function updateCalendarNavigation(view) {
+  const date = view.calendar.getDate()
+  if (view.type === 'timeGridWeek') {
+    dateButton.textContent = shortDate.formatRange(view.currentStart, addCalendarDays(view.currentEnd, -1))
+  } else {
+    dateButton.textContent = (view.type === 'dayGridMonth' ? calendarMonth : shortDate).format(date)
+  }
+  dateButton.setAttribute('aria-label', 'Choose date. ' + view.title)
+  for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.calendarView === view.type))
+}
+
+function swipeEvents() {
+  const previews = new Map()
+  return {
+    preview(direction, range) {
+      const request = { start: range.startStr, end: range.endStr, time: Date.now(), events: getEvents(range) }
+      previews.set(direction, request)
+      return request.events
+    },
+    visible(range) {
+      for (const preview of previews.values()) {
+        if (preview.start === range.startStr && preview.end === range.endStr && Date.now() - preview.time < 30_000) {
+          return preview.events.catch(() => getEvents(range))
+        }
+      }
+      return getEvents(range)
+    },
+    clear() { previews.clear() },
+  }
+}
+
+function renderSwipePreview(host, direction, source, options, events, markDays) {
+  const view = source.view
+  const date = new Date(view.currentStart)
+  if (view.type === 'dayGridMonth') date.setMonth(date.getMonth() + direction)
+  else date.setDate(date.getDate() + direction * (view.type === 'timeGridWeek' ? 7 : 1))
+  const weekends = source.getOption('weekends')
+  if (view.type === 'timeGridDay' && !weekends) {
+    while (date.getDay() === 0 || date.getDay() === 6) date.setDate(date.getDate() + direction)
+  }
+
+  const preview = new Calendar(host, {
+    ...options,
+    initialDate: date,
+    initialView: view.type,
+    firstDay: source.getOption('firstDay'),
+    weekends,
+    eventTimeFormat: source.getOption('eventTimeFormat'),
+    slotLabelFormat: source.getOption('slotLabelFormat'),
+    headerToolbar: false,
+    scrollTime: source.getOption('scrollTime'),
+    events: (range, success, failure) => events.preview(direction, range).then(success).catch(failure),
+    eventsSet: markDays ? () => queueMicrotask(() => updateMonthPreview(host, preview.getEvents())) : undefined,
+  })
+  preview.render()
+  return () => preview.destroy()
+}
+
+const calendarSwipeEvents = swipeEvents()
+const monthSwipeEvents = swipeEvents()
+const slotMinutes = 30
+const slotMilliseconds = slotMinutes * 60_000
+let draggingEvent = false
+let dragSnapOffset = 0
+
+const eventDragSnap = createPlugin({
+  name: 'timeline-event-drag-snap',
+  eventDragMutationMassagers: [(mutation, from, to) => {
+    // FullCalendar snaps the pointer to slots but applies their delta to the original start.
+    if (dragSnapOffset && !from.dateSpan.allDay && !to.dateSpan.allDay
+        && +from.dateSpan.range.start !== +to.dateSpan.range.start) {
+      mutation.datesDelta.milliseconds += dragSnapOffset
+    }
+  }],
+})
+const calendarGridOptions = {
+  slotDuration: { minutes: slotMinutes },
+  plugins: [dayGridPlugin, timeGridPlugin, interactionPlugin],
+  locale: enGbLocale,
+  views: { timeGridWeek: { dayHeaderContent: ({ date }) => {
+    const weekday = new Intl.DateTimeFormat('en-GB', { weekday: 'short' }).format(date)
+    const day = String(date.getDate()).padStart(2, '0')
+    const month = String(date.getMonth() + 1).padStart(2, '0')
+    return `${weekday} ${day}.${month}`
+  } } },
+  height: '100%',
+}
+const monthGridOptions = {
+  plugins: [dayGridPlugin, interactionPlugin], initialView: 'dayGridMonth', locale: enGbLocale,
+  height: 'auto', fixedWeekCount: false, eventDisplay: 'none',
+}
+
+const calendarSwipe = attachCalendarSwipe($('#calendar'), direction => {
+  if (direction > 0) calendar.next()
+  else calendar.prev()
+}, (host, direction) => renderSwipePreview(host, direction, calendar, calendarGridOptions, calendarSwipeEvents),
+() => !draggingEvent)
+const monthSwipe = attachCalendarSwipe($('#month-preview'), direction => {
+  if (direction > 0) monthPreview.next()
+  else monthPreview.prev()
+}, (host, direction) => renderSwipePreview(host, direction, monthPreview, monthGridOptions, monthSwipeEvents, true))
+
+function openNewCalendarEvent(start, end, allDay) {
+  if (calendarSwipe.isPaging()) return
+  // Let the pointer sequence finish before the editor starts handling outside clicks.
+  requestAnimationFrame(() => {
+    if (!calendarSwipe.isPaging() && !document.querySelector('dialog:modal')) {
+      openEditor(null, start, end, allDay)
+    }
+  })
+}
+
+let monthPreview
+const calendar = new Calendar($('#calendar'), {
+  ...calendarGridOptions, initialView: 'timeGridWeek', firstDay: preferences.firstDay,
+  weekends: preferences.weekends, eventTimeFormat: { hour: 'numeric', minute: '2-digit', hour12: preferences.hourCycle === '12' },
+  slotLabelFormat: { hour: 'numeric', minute: '2-digit', hour12: preferences.hourCycle === '12' },
+  plugins: [...calendarGridOptions.plugins, eventDragSnap],
+  nowIndicator: true, selectable: true, editable: true,
+  eventLongPressDelay: 350,
+  eventDragStart: ({ event, view }) => {
+    draggingEvent = true
+    if (!view.type.startsWith('timeGrid') || event.allDay) return
+    const start = event.start
+    const offset = (start.getMinutes() * 60_000 + start.getSeconds() * 1000 + start.getMilliseconds()) % slotMilliseconds
+    dragSnapOffset = Math.round(offset / slotMilliseconds) * slotMilliseconds - offset
+  },
+  eventDragStop: () => {
+    draggingEvent = false
+    dragSnapOffset = 0
+  },
+  navLinks: true,
+  navLinkDayClick: date => { if (!calendarSwipe.isPaging()) calendar.changeView('timeGridDay', date) },
+  eventAllow: (dropInfo, event) => !calendarSwipe.isPaging() && !dropInfo.allDay && !event.allDay,
+  dateClick: ({ date, allDay }) => openNewCalendarEvent(date, null, allDay),
+  select: ({ start, end, allDay }) => {
+    calendar.unselect()
+    // A single time slot uses the editor default. A dragged range keeps its end time.
+    const selectedEnd = allDay || end - start > slotMilliseconds ? end : null
+    openNewCalendarEvent(start, selectedEnd, allDay)
+  },
+  eventDrop: saveEventDates, eventResize: saveEventDates,
+  datesSet: info => {
+    calendarSwipe.refreshPreviews()
+    updateCalendarNavigation(info.view)
+    if (monthPreview) {
+      monthPreview.gotoDate(info.view.calendar.getDate())
+      updateMonthPreview()
+    }
+  },
+  headerToolbar: narrowCalendar.matches ? false : fullToolbar,
+  events: (range, success, failure) => calendarSwipeEvents.visible(range).then(success).catch(error => { status.textContent = error.message; failure(error) }),
+  eventClick: info => {
+    if (calendarSwipe.isPaging()) return
+    if (info.event.extendedProps.recurring) chooseRecurrenceScope(info.event)
+    else openEditor(info.event)
+  }
+})
+calendar.render()
+monthPreview = new Calendar($('#month-preview'), {
+  ...monthGridOptions, firstDay: preferences.firstDay,
+  headerToolbar: { left: 'prev', center: 'title', right: 'next' },
+  dateClick: info => {
+    if (monthSwipe.isPaging()) return
+    calendar.gotoDate(info.date)
+    setSidebarOpen(false)
+  },
+  events: (range, success, failure) => monthSwipeEvents.visible(range).then(success).catch(failure),
+  eventsSet: () => queueMicrotask(updateMonthPreview),
+  datesSet: () => {
+    monthSwipe.refreshPreviews()
+    queueMicrotask(updateMonthPreview)
+  }
+})
+monthPreview.render()
+
+const sidebarToggle = $('#toggle-calendar-sidebar')
+const sidebar = $('#calendar-sidebar')
+const workActions = $('.calendar-work-actions')
+const accountActions = $('#calendar-account-actions')
+
+function setSidebarOpen(open) {
+  sidebar.hidden = narrowCalendar.matches && !open
+  for (const button of [sidebarToggle, dateButton]) {
+    button.setAttribute('aria-expanded', String(!sidebar.hidden))
+  }
+  if (!sidebar.hidden) monthPreview.updateSize()
+}
+
+function positionCalendarControls() {
+  const preview = $('#month-preview')
+  if (narrowCalendar.matches) {
+    sidebar.querySelector('.calendar-mobile-options').after(preview)
+    sidebar.querySelector('.sidebar-actions').before(accountActions)
+  } else {
+    sidebar.before(preview)
+    workActions.append(accountActions)
+  }
+  setSidebarOpen(false)
+  calendar.setOption('headerToolbar', narrowCalendar.matches ? false : fullToolbar)
+}
+
+positionCalendarControls()
+narrowCalendar.addEventListener('change', positionCalendarControls)
+for (const button of [sidebarToggle, dateButton]) {
+  button.addEventListener('click', () => setSidebarOpen(sidebar.hidden))
+}
+$('#calendar-previous').onclick = () => calendar.prev()
+$('#calendar-next').onclick = () => calendar.next()
+$('#calendar-today').onclick = () => { calendar.today(); focusEvents() }
+for (const button of viewButtons) {
+  button.onclick = () => { calendar.changeView(button.dataset.calendarView); focusEvents() }
+}
+$('#calendar-appearance').onclick = () => {
+  setSidebarOpen(false)
+  parent.document.getElementById('appearance-button')?.click()
+}
+document.addEventListener('click', event => {
+  if (narrowCalendar.matches && !sidebar.hidden && !sidebar.contains(event.target) && !sidebarToggle.contains(event.target)
+      && !dateButton.contains(event.target) && !document.querySelector('dialog:modal')) setSidebarOpen(false)
+})
+
+function focusEvents() {
+  setSidebarOpen(false)
+  if (!document.querySelector('dialog:modal')) $('#calendar').focus({ preventScroll: true })
+}
+
+document.addEventListener('calendar-tab-entered', () => {
+  if (calendar.view.type !== 'timeGridWeek') calendar.changeView('timeGridWeek')
+  focusEvents()
+  if (auth && !auth.token && !document.querySelector('dialog:modal')) restoreCalendar()
+})
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && auth && !auth.token && parent.location.hash === '#calendar'
+      && !document.querySelector('dialog:modal')) restoreCalendar()
+})
+function dismissPanel(escape = false) {
+  const modal = document.activeElement?.closest('dialog:modal')
+    ?? [...document.querySelectorAll('dialog:modal')].at(-1)
+  if (escape && modal === editor && eventOptions.open) {
+    eventOptions.open = false
+    eventOptions.querySelector('summary').focus()
+  } else if (modal) {
+    if (modal.requestClose) modal.requestClose()
+    else modal.close()
+  } else if (narrowCalendar.matches && !sidebar.hidden) {
+    setSidebarOpen(false)
+    if (escape) sidebarToggle.focus()
+  } else {
+    return false
+  }
+  return true
+}
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && dismissPanel(true)) event.preventDefault()
+}, { capture: true })
+document.addEventListener('calendar-dismiss-panel', event => {
+  if (dismissPanel()) event.preventDefault()
+})
+
+function refreshCalendars() {
+  calendarSwipeEvents.clear()
+  monthSwipeEvents.clear()
+  calendar.refetchEvents()
+  if (monthPreview) monthPreview.refetchEvents()
+  calendarSwipe.refreshPreviews()
+  monthSwipe.refreshPreviews()
+}
+
+function updateMonthPreview(host = $('#month-preview'), events = monthPreview?.getEvents()) {
+  if (!events) return
+  const focus = calendar.getDate()
+  const weekStart = new Date(focus.getFullYear(), focus.getMonth(), focus.getDate())
+  weekStart.setDate(weekStart.getDate() - (weekStart.getDay() - preferences.firstDay + 7) % 7)
+  const weekEnd = new Date(weekStart)
+  weekEnd.setDate(weekEnd.getDate() + 7)
+  for (const cell of host.querySelectorAll(':scope > .fc-view-harness .fc-daygrid-day[data-date]')) {
+    const [year, month, day] = cell.dataset.date.split('-').map(Number)
+    const date = new Date(year, month - 1, day)
+    const nextDay = new Date(year, month - 1, day + 1)
+    cell.classList.toggle('preview-focused-week', date >= weekStart && date < weekEnd)
+    const hasEvent = events.some(event => {
+      if (event.allDay) {
+        const dayKey = cell.dataset.date
+        return event.startStr.slice(0, 10) <= dayKey && (event.endStr ? event.endStr.slice(0, 10) > dayKey : event.startStr.slice(0, 10) === dayKey)
+      }
+      return event.start < nextDay && (event.end || event.start) > date
+    })
+    cell.classList.toggle('preview-has-event', hasEvent)
+    cell.title = hasEvent ? 'Events on this day' : ''
+  }
+}
+
+$('#search-form').addEventListener('submit', async event => {
+  event.preventDefault()
+  const query = $('#search-query').value.trim().toLocaleLowerCase()
+  if (!query) return
+  const results = $('#search-results')
+  results.textContent = 'Searching…'
+  try {
+    const events = await getEvents(null, true)
+    const matches = events.filter(item => [item.title, item.extendedProps.location, item.extendedProps.description].some(value => value.toLocaleLowerCase().includes(query)))
+    results.replaceChildren()
+    if (!matches.length) results.textContent = 'No events found.'
+    for (const item of matches) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = `${item.title} — ${displayDateTime(item.start)}${item.extendedProps.recurring ? ' (recurring)' : ''}`
+      button.addEventListener('click', () => {
+        calendar.gotoDate(item.start)
+        if (!item.allDay && calendar.view.type.startsWith('timeGrid')) {
+          const hour = String(item.start.getHours()).padStart(2, '0')
+          const minute = String(item.start.getMinutes()).padStart(2, '0')
+          calendar.scrollToTime(`${hour}:${minute}:00`)
+        }
+      })
+      results.append(button)
+    }
+  } catch (error) { results.textContent = `Search failed: ${error.message}` }
+})
+
+async function saveEventDates(info) {
+  if (info.jsEvent?.type === 'touchcancel') {
+    info.revert()
+    return
+  }
+  if (info.event.extendedProps.recurring) {
+    if (historyBusy) { info.revert(); status.textContent = 'Wait for the current event change to finish.'; return }
+    chooseRecurrenceScope(info.event, info)
+    return
+  }
+  if (historyBusy) { info.revert(); status.textContent = 'Wait for the current event change to finish.'; return }
+  historyBusy = true; updateHistoryButtons()
+  try {
+    const event = info.event
+    if (!event.extendedProps.etag) throw new Error('The server did not provide an event version')
+    const doc = parseCalendar(event.extendedProps.data)
+    const item = doc.getFirstSubcomponent('vevent')
+    const sequence = item.getFirstPropertyValue('sequence')
+    item.updatePropertyWithValue('sequence', Number.isInteger(sequence) && sequence >= 0 ? sequence + 1 : 1)
+    item.updatePropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date(), true))
+    item.updatePropertyWithValue('last-modified', ICAL.Time.fromJSDate(new Date(), true))
+    item.removeAllProperties('duration')
+    // Updating the value keeps its existing parameters, including any old TZID.
+    item.updatePropertyWithValue('dtstart', ICAL.Time.fromJSDate(event.start, true)).removeParameter('tzid')
+    item.updatePropertyWithValue('dtend', ICAL.Time.fromJSDate(event.end, true)).removeParameter('tzid')
+    const data = doc.toString()
+    const response = await request(event.extendedProps.href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-Match': event.extendedProps.etag }, body: data })
+    status.textContent = await recordEventChange(event.extendedProps.href, event.extendedProps.data, data, response.headers.get('ETag'))
+    refreshCalendars()
+  } catch (error) {
+    info.revert()
+    status.textContent = `Could not update event: ${error.message}. Refresh and try again.`
+  } finally { historyBusy = false; updateHistoryButtons() }
+}
+
+function escapeXml(value) {
+  return value.replace(/[<>&"']/g, char => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[char])
+}
+
+function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+function renderSettingsCalendars() {
+  const list = $('#settings-calendars')
+  list.replaceChildren()
+  for (const collection of collections) {
+    const row = document.createElement('form')
+    row.className = 'settings-calendar-row'
+    const name = document.createElement('input')
+    name.value = collection.name
+    name.required = true
+    name.maxLength = 120
+    name.setAttribute('aria-label', `Name of ${collection.name}`)
+    const rename = document.createElement('button')
+    rename.type = 'submit'
+    rename.textContent = 'Rename'
+    const exportButton = document.createElement('button')
+    exportButton.type = 'button'
+    exportButton.textContent = 'Export .ics'
+    exportButton.addEventListener('click', async () => {
+      exportButton.disabled = true
+      try {
+        const response = await request(collection.href)
+        const filename = `${collection.name.replace(/[\\/\x00-\x1f]/g, '_')}.ics`
+        AndroidTimeline.exportCalendar(filename, await response.text())
+        settingsMessage.textContent = 'Choose where to save the calendar export.'
+      } catch (error) {
+        settingsMessage.textContent = `Export failed. ${error.message}`
+      } finally {
+        exportButton.disabled = false
+      }
+    })
+    row.addEventListener('submit', async event => {
+      event.preventDefault()
+      const newName = name.value.trim()
+      if (!newName) { name.setCustomValidity('Enter a calendar name.'); name.reportValidity(); return }
+      name.setCustomValidity('')
+      rename.disabled = true
+      try {
+        const response = await request(collection.href, {
+          method: 'PROPPATCH', headers: { 'Content-Type': 'application/xml' },
+          body: `<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:displayname>${escapeXml(newName)}</d:displayname></d:prop></d:set></d:propertyupdate>`
+        })
+        const xml = new DOMParser().parseFromString(await response.text(), 'application/xml')
+        const propertyStatus = elements(xml, dav, 'propstat').find(item => elements(item, dav, 'displayname').length)
+        const statusText = propertyStatus && elements(propertyStatus, dav, 'status')[0]?.textContent
+        if (!statusText || !/\s2\d\d\s/.test(statusText)) throw new Error('The server did not accept the calendar name.')
+        await loadCalendars()
+        settingsMessage.textContent = 'Calendar renamed.'
+      } catch (error) {
+        settingsMessage.textContent = `Rename failed. ${error.message}`
+      } finally {
+        rename.disabled = false
+      }
+    })
+    name.addEventListener('input', () => name.setCustomValidity(''))
+    row.append(name, rename, exportButton)
+    list.append(row)
+  }
+}
+
+$('#open-settings').addEventListener('click', () => {
+  draftThemeColors.clear()
+  preferencesForm.elements.theme.value = preferences.theme
+  updateThemeColorControls()
+  preferencesForm.elements.firstDay.value = String(preferences.firstDay)
+  preferencesForm.elements.hourCycle.value = preferences.hourCycle
+  preferencesForm.elements.weekends.checked = preferences.weekends
+  preferencesForm.elements.eventColors.checked = preferences.eventColors
+  $('#caldav-url').value = auth ? historyAccount() : ''
+  settingsMessage.textContent = ''
+  renderSettingsCalendars()
+  settings.showModal()
+})
+$('#close-settings').addEventListener('click', () => settings.close())
+function updateThemeColorControls() {
+  const theme = preferencesForm.elements.theme.value
+  const color = draftThemeColors.has(theme)
+    ? draftThemeColors.get(theme) ?? themeDefaults[theme]
+    : themeAccent({ theme, themeColors: preferences.themeColors })
+  preferencesForm.elements.themeColorPicker.value = color
+  preferencesForm.elements.themeColorHex.value = color
+  preferencesForm.elements.themeColorHex.setCustomValidity('')
+}
+
+preferencesForm.elements.theme.addEventListener('change', updateThemeColorControls)
+preferencesForm.elements.themeColorPicker.addEventListener('input', event => {
+  const color = event.target.value.toLowerCase()
+  draftThemeColors.set(preferencesForm.elements.theme.value, color)
+  preferencesForm.elements.themeColorHex.value = color
+  preferencesForm.elements.themeColorHex.setCustomValidity('')
+})
+preferencesForm.elements.themeColorHex.addEventListener('input', event => {
+  const color = normalizeAccent(event.target.value.trim())
+  event.target.setCustomValidity(color ? '' : 'Enter a hex color in the form #RRGGBB.')
+  if (color && event.target.validity.valid) {
+    draftThemeColors.set(preferencesForm.elements.theme.value, color)
+    preferencesForm.elements.themeColorPicker.value = color
+  }
+})
+$('#reset-theme-color').addEventListener('click', () => {
+  draftThemeColors.set(preferencesForm.elements.theme.value, null)
+  updateThemeColorControls()
+})
+preferencesForm.addEventListener('submit', event => {
+  event.preventDefault()
+  const accent = readAccentSettings()
+  for (const [theme, color] of draftThemeColors) {
+    if (color) accent.themeColors[theme] = color
+    else delete accent.themeColors[theme]
+  }
+  draftThemeColors.clear()
+  preferences = {
+    ...accent,
+    theme: preferencesForm.elements.theme.value,
+    firstDay: Number(preferencesForm.elements.firstDay.value),
+    hourCycle: preferencesForm.elements.hourCycle.value,
+    weekends: preferencesForm.elements.weekends.checked,
+    eventColors: preferencesForm.elements.eventColors.checked
+  }
+  localStorage.setItem(calendarPreferencesKey, JSON.stringify(preferences))
+  applyCalendarAccent()
+  calendar.setOption('firstDay', preferences.firstDay)
+  monthPreview.setOption('firstDay', preferences.firstDay)
+  updateMonthPreview()
+  calendar.setOption('weekends', preferences.weekends)
+  calendar.setOption('eventTimeFormat', { hour: 'numeric', minute: '2-digit', hour12: preferences.hourCycle === '12' })
+  calendar.setOption('slotLabelFormat', { hour: 'numeric', minute: '2-digit', hour12: preferences.hourCycle === '12' })
+  refreshCalendars()
+  settingsMessage.textContent = 'Display settings saved in this browser.'
+})
+$('#sync-existing-colors').addEventListener('click', async event => {
+  if (historyBusy) { settingsMessage.textContent = 'Wait for the current event change to finish.'; return }
+  historyBusy = true; updateHistoryButtons()
+  const button = event.currentTarget
+  button.disabled = true
+  let updated = 0, failed = 0, historyWarnings = 0
+  try {
+    settingsMessage.textContent = 'Finding colored events…'
+    const events = await getEvents(null, true)
+    for (const event of events) {
+      const { href, etag, data } = event.extendedProps
+      try {
+        const doc = parseCalendar(data)
+        let changed = false
+        for (const item of doc.getAllSubcomponents('vevent')) {
+          if (item.hasProperty('x-onecal-categoryid')) continue
+          const color = normalizeEventColor(item.getFirstPropertyValue('color'))
+          if (!color) continue
+          const properties = oneCalendarColorChanges(color)
+          item.updatePropertyWithValue('x-onecal-categoryid', properties['x-onecal-categoryid'])
+          item.updatePropertyWithValue('x-rustical-onecal-categoryid', properties['x-rustical-onecal-categoryid'])
+          const sequence = item.getFirstPropertyValue('sequence')
+          item.updatePropertyWithValue('sequence', Number.isInteger(sequence) && sequence >= 0 ? sequence + 1 : 1)
+          item.updatePropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date(), true))
+          item.updatePropertyWithValue('last-modified', ICAL.Time.fromJSDate(new Date(), true))
+          changed = true
+        }
+        if (!changed) continue
+        if (!etag) throw new Error('Missing event version')
+        const updatedData = doc.toString()
+        const response = await request(href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-Match': etag }, body: updatedData })
+        if (await recordEventChange(href, data, updatedData, response.headers.get('ETag'))) historyWarnings++
+        updated++
+        settingsMessage.textContent = `Updated ${updated} calendar item${updated === 1 ? '' : 's'}…`
+      } catch (error) { failed++; console.error('Unable to sync an event color', error) }
+    }
+    refreshCalendars()
+    settingsMessage.textContent = `Updated ${updated} calendar item${updated === 1 ? '' : 's'}.${failed ? ` ${failed} could not be updated; refresh and try again.` : ''}${historyWarnings ? ' Some updates could not be added to undo history.' : ''} Refresh OneCalendar to synchronize.`
+  } catch (error) { settingsMessage.textContent = `Color sync failed: ${error.message}` }
+  finally { button.disabled = false; historyBusy = false; updateHistoryButtons() }
+})
+
+$('#create-calendar-form').addEventListener('submit', async event => {
+  event.preventDefault()
+  const name = event.target.elements.name.value.trim()
+  if (!name) { event.target.elements.name.setCustomValidity('Enter a calendar name.'); event.target.elements.name.reportValidity(); return }
+  const button = event.target.querySelector('button')
+  button.disabled = true
+  try {
+    const href = `/caldav/principal/${encodeURIComponent(auth.username)}/${newId()}/`
+    await request(href, { method: 'MKCALENDAR', headers: { 'Content-Type': 'application/xml' }, body: `<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>${escapeXml(name)}</d:displayname></d:prop></d:set></c:mkcalendar>` })
+    event.target.reset()
+    await loadCalendars()
+    settingsMessage.textContent = 'Calendar created.'
+  } catch (error) {
+    settingsMessage.textContent = `Creation failed. ${error.message}`
+  } finally {
+    button.disabled = false
+  }
+})
+$('#create-calendar-form').elements.name.addEventListener('input', event => event.target.setCustomValidity(''))
+
+function nativeDateValue(date) {
+  const shifted = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+  return shifted.toISOString().slice(0, 10)
+}
+
+function displayDateTime(date) {
+  const pad = number => String(number).padStart(2, '0')
+  return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function parseDateTime(value) {
+  const match = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})$/.exec(value.trim())
+  if (!match) return null
+  const [, day, month, year, hour, minute] = match.map(Number)
+  if (year < 1) return null
+  const date = new Date(0)
+  date.setFullYear(year, month - 1, day)
+  date.setHours(hour, minute, 0, 0)
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day || date.getHours() !== hour || date.getMinutes() !== minute) return null
+  return date
+}
+
+function eventDateTime(name) {
+  return parseDateTime(`${form.elements[`${name}Date`].value} ${form.elements.allDay.checked ? '00:00' : form.elements[`${name}Time`].value}`)
+}
+
+let previousStart = null
+
+function startDateChanged() {
+  const start = eventDateTime('start')
+  if (!start) return
+  const currentEnd = eventDateTime('end')
+  const end = form.elements.allDay.checked ? adjustedAllDayEnd(previousStart, start, currentEnd) : adjustedEndForStart(previousStart, start, currentEnd)
+  if (end) {
+    form.elements.endDate.value = displayDateTime(end).slice(0, 10)
+    form.elements.endTime.value = displayDateTime(end).slice(11)
+    form.elements.endPicker.value = nativeDateValue(end)
+    form.elements.endDate.setCustomValidity('')
+    form.elements.endTime.setCustomValidity('')
+  }
+  previousStart = start
+}
+
+for (const name of ['start', 'end']) {
+  const dateInput = form.elements[`${name}Date`]
+  const timeInput = form.elements[`${name}Time`]
+  const picker = form.elements[`${name}Picker`]
+  dateInput.addEventListener('input', () => {
+    dateInput.setCustomValidity('')
+    const date = parseDateTime(`${dateInput.value} 00:00`)
+    picker.value = date ? nativeDateValue(date) : ''
+  })
+  dateInput.addEventListener('change', () => { if (name === 'start') startDateChanged() })
+  timeInput.addEventListener('input', () => {
+    timeInput.setCustomValidity('')
+    if (name === 'start') previousStart = eventDateTime('start') || previousStart
+  })
+  picker.addEventListener('change', () => {
+    if (!picker.value) return
+    const [year, month, day] = picker.value.split('-')
+    dateInput.value = `${day}.${month}.${year}`
+    dateInput.setCustomValidity('')
+    if (name === 'start') startDateChanged()
+  })
+}
+
+const clockDialog = $('#clock-dialog')
+const clockFace = $('#clock-face')
+let clockTarget, clockDate, clockStage
+
+function renderClock() {
+  const hours = clockDate.getHours(), minutes = clockDate.getMinutes()
+  $('#clock-hours').textContent = String(hours).padStart(2, '0')
+  $('#clock-minutes').textContent = String(minutes).padStart(2, '0')
+  $('#clock-hours').classList.toggle('clock-active', clockStage === 'hours')
+  $('#clock-minutes').classList.toggle('clock-active', clockStage === 'minutes')
+  $('#clock-hours').setAttribute('aria-pressed', String(clockStage === 'hours'))
+  $('#clock-minutes').setAttribute('aria-pressed', String(clockStage === 'minutes'))
+  $('#clock-minute-input').value = minutes
+  $('#clock-instructions').textContent = clockStage === 'hours' ? 'Choose an hour' : 'Choose minutes, or enter an exact minute below'
+  clockFace.setAttribute('aria-label', clockStage === 'hours' ? 'Choose hour' : 'Choose minutes')
+  clockFace.replaceChildren()
+  const values = clockStage === 'hours' ? Array.from({ length: 24 }, (_, i) => i) : Array.from({ length: 12 }, (_, i) => i * 5)
+  for (const value of values) {
+    const button = document.createElement('button')
+    const index = clockStage === 'hours' ? value % 12 : value / 5
+    const angle = index * Math.PI / 6
+    const radius = clockStage === 'hours' && value >= 1 && value <= 12 ? 39 : clockStage === 'hours' ? 25 : 39
+    button.type = 'button'
+    button.className = 'clock-number'
+    button.style.left = `${50 + radius * Math.sin(angle)}%`
+    button.style.top = `${50 - radius * Math.cos(angle)}%`
+    button.textContent = String(value).padStart(2, '0')
+    const selected = clockStage === 'hours' ? value === hours : value === minutes
+    button.classList.toggle('clock-selected', selected)
+    button.setAttribute('aria-pressed', String(selected))
+    button.setAttribute('aria-label', clockStage === 'hours' ? `${value} hours` : `${value} minutes`)
+    button.addEventListener('click', () => {
+      if (clockStage === 'hours') { clockDate.setHours(value); clockStage = 'minutes' }
+      else clockDate.setMinutes(value)
+      renderClock()
+    })
+    clockFace.append(button)
+  }
+}
+
+function openClock(target, date) {
+  clockTarget = target
+  clockDate = date
+  clockStage = 'hours'
+  $('#clock-title').textContent = `Choose ${clockTarget} time`
+  renderClock()
+  clockDialog.showModal()
+}
+for (const button of document.querySelectorAll('.open-clock')) {
+  button.addEventListener('click', () => {
+    const target = button.dataset.clockFor
+    const input = form.elements[`${target}Time`]
+    const date = parseDateTime(`01.01.2000 ${input.value}`) || new Date(2000, 0, 1, 0, 0)
+    input.setCustomValidity('')
+    openClock(target, date)
+  })
+}
+$('#clock-hours').addEventListener('click', () => { clockStage = 'hours'; renderClock() })
+$('#clock-minutes').addEventListener('click', () => { clockStage = 'minutes'; renderClock() })
+$('#clock-minute-input').addEventListener('input', event => {
+  if (event.target.value !== '' && event.target.validity.valid) {
+    clockDate.setMinutes(Number(event.target.value))
+    $('#clock-minutes').textContent = String(clockDate.getMinutes()).padStart(2, '0')
+  }
+})
+$('#clock-cancel').addEventListener('click', () => clockDialog.close())
+$('#clock-apply').addEventListener('click', () => {
+  const minuteInput = $('#clock-minute-input')
+  if (minuteInput.value === '' || !minuteInput.reportValidity()) { minuteInput.focus(); return }
+  clockDate.setMinutes(Number(minuteInput.value))
+  const input = form.elements[`${clockTarget}Time`]
+  input.value = displayDateTime(clockDate).slice(11)
+  input.setCustomValidity('')
+  if (clockTarget === 'start') previousStart = eventDateTime('start') || previousStart
+  clockDialog.close()
+})
+
+let eventColorChanged = false
+let eventColorCleared = false
+let recurrenceChanged = false
+let originalSeriesStart = null
+let originalSeriesEnd = null
+let seriesHasExceptions = false
+let seriesTimezoneRestricted = false
+let seriesFloating = false
+let originalSeriesAllDay = false
+
+function updateRecurrenceControls() {
+  const enabled = form.elements.repeatEnabled.checked
+  const custom = form.elements.recurrence.value === 'custom'
+  const end = form.elements.repeatEnd.value
+  $('#recurrence-details').hidden = !enabled
+  $('#repeat-until-label').hidden = end !== 'date' || custom
+  $('#repeat-count-label').hidden = end !== 'count' || custom
+  form.elements.recurrence.disabled = !enabled
+  form.elements.repeatInterval.disabled = !enabled || custom
+  form.elements.repeatEnd.disabled = !enabled || custom
+  form.elements.repeatUntil.disabled = !enabled || custom || end !== 'date'
+  form.elements.repeatUntil.required = enabled && !custom && end === 'date'
+  form.elements.repeatCount.disabled = !enabled || custom || end !== 'count'
+  form.elements.repeatCount.required = enabled && !custom && end === 'count'
+  $('#recurrence-note').textContent = custom
+    ? 'This series has a custom recurrence rule. It will be preserved unless you choose another frequency.'
+    : selectedEvent?.extendedProps.recurring ? 'Changes apply to the entire series.' : ''
+}
+for (const name of ['repeatEnabled', 'recurrence', 'repeatInterval', 'repeatEnd', 'repeatUntil', 'repeatCount']) {
+  form.elements[name].addEventListener('change', () => { recurrenceChanged = true; updateRecurrenceControls() })
+}
+
+form.elements.eventColor.addEventListener('input', () => { eventColorChanged = true; eventColorCleared = false })
+$('#reset-event-color').addEventListener('click', () => {
+  form.elements.eventColor.value = themeAccent(preferences)
+  eventColorChanged = true
+  eventColorCleared = true
+})
+
+function updateAllDayControls() {
+  const allDay = form.elements.allDay.checked
+  for (const element of form.querySelectorAll('.event-time')) element.hidden = allDay
+  for (const name of ['startTime', 'endTime']) form.elements[name].disabled = allDay
+  previousStart = eventDateTime('start')
+}
+form.elements.allDay.addEventListener('change', updateAllDayControls)
+
+let copyDraft = null
+const eventOptions = $('#event-options')
+$('#event-menu-copy').addEventListener('click', () => {
+  const event = selectedEvent
+  if (!event) return
+  eventOptions.open = false
+  editor.close()
+  pendingScope = null
+  openEditor(event, undefined, null, false, true)
+})
+$('#event-menu-timer').addEventListener('click', async event => {
+  eventOptions.open = false
+  const selected = selectedEvent
+  if (!selected?.start) return
+  if (selected.start.getTime() <= Date.now()) {
+    $('#editor-error').textContent = 'The event must start in the future to start a timer.'
+    return
+  }
+  const button = event.currentTarget
+  button.disabled = true
+  try {
+    await request('/api/desktop-timer', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start: selected.start.toISOString(), message: selected.title })
+    })
+    $('#editor-error').textContent = ''
+    status.textContent = `Timer started for ${selected.title}.`
+    editor.close()
+  } catch (error) { $('#editor-error').textContent = `Could not start the desktop timer. ${error.message}` }
+  finally { button.disabled = false }
+})
+editor.addEventListener('click', event => {
+  if (!eventOptions.contains(event.target)) eventOptions.open = false
+})
+
+let pendingScope = null
+let pendingScopedEvent = null
+let pendingDrag = null
+const scopeDialog = $('#recurrence-scope-dialog')
+const scopeForm = $('#recurrence-scope-form')
+function chooseRecurrenceScope(event, drag = null) {
+  pendingScopedEvent = event
+  pendingDrag = drag
+  scopeForm.reset()
+  const originalDate = drag ? drag.oldEvent.start : event.start
+  scopeForm.elements.from.value = nativeDateValue(originalDate)
+  scopeForm.elements.to.value = nativeDateValue(originalDate)
+  $('#scope-series').hidden = Boolean(drag)
+  scopeForm.elements.scope.value = 'one'
+  $('#recurrence-scope-title').textContent = drag ? 'Apply time change to' : 'Apply changes to'
+  scopeForm.querySelector('button[type=submit]').textContent = drag ? 'Apply' : 'Continue'
+  $('#scope-dates').hidden = true
+  $('#scope-error').textContent = ''
+  scopeDialog.showModal()
+}
+scopeForm.addEventListener('change', () => { $('#scope-dates').hidden = scopeForm.elements.scope.value !== 'range' })
+$('#scope-cancel').addEventListener('click', () => scopeDialog.close())
+scopeDialog.addEventListener('close', () => {
+  if (pendingDrag) { pendingDrag.revert(); pendingDrag = null }
+})
+scopeForm.addEventListener('submit', event => {
+  event.preventDefault()
+  const scope = scopeForm.elements.scope.value
+  const from = scopeForm.elements.from.value, to = scopeForm.elements.to.value
+  if (scope === 'range' && (!from || !to || from > to)) { $('#scope-error').textContent = 'Choose a valid date range.'; return }
+  const drag = pendingDrag
+  pendingDrag = null
+  pendingScope = scope === 'series' ? null : { scope, from, to }
+  scopeDialog.close()
+  if (drag) saveRecurringDrag(drag, pendingScope)
+  else openEditor(pendingScopedEvent)
+})
+
+async function saveRecurringDrag(info, scope) {
+  if (historyBusy) { info.revert(); status.textContent = 'Wait for the current event change to finish.'; return }
+  historyBusy = true; updateHistoryButtons()
+  try {
+    const event = info.event
+    if (!event.extendedProps.etag) throw new Error('The server did not provide an event version')
+    const doc = parseCalendar(event.extendedProps.data)
+    applyScopedRecurrence(doc, { ...scope, occurrenceId: event.extendedProps.occurrenceId, originalStart: info.oldEvent.start, originalEnd: info.oldEvent.end, start: event.start, end: event.end, allDay: event.allDay, changes: {} })
+    const data = doc.toString()
+    const response = await request(event.extendedProps.href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-Match': event.extendedProps.etag }, body: data })
+    status.textContent = await recordEventChange(event.extendedProps.href, event.extendedProps.data, data, response.headers.get('ETag'))
+    refreshCalendars()
+  } catch (error) {
+    info.revert()
+    status.textContent = `Could not update recurring event: ${error.message}`
+  } finally { historyBusy = false; updateHistoryButtons() }
+}
+
+function openEditor(event, date = new Date(), selectedEnd = null, selectedAllDay = false, copying = false) {
+  setSidebarOpen(false)
+  if (!auth) {
+    login.showModal()
+    return
+  }
+  copyDraft = copying ? { data: event.extendedProps.data, uid: newId() } : null
+  selectedEvent = event
+  if (!event?.extendedProps.recurring) pendingScope = null
+  form.reset(); $('#editor-error').textContent = ''
+  eventColorChanged = false
+  eventColorCleared = false
+  recurrenceChanged = false
+  originalSeriesStart = null; originalSeriesEnd = null
+  seriesHasExceptions = false; seriesTimezoneRestricted = false; seriesFloating = false; originalSeriesAllDay = false
+  form.elements.eventColor.value = themeAccent(preferences)
+  $('#editor-title').textContent = event ? 'Edit event' : 'New event'
+  $('#delete-event').hidden = !event
+  eventOptions.open = false
+  eventOptions.hidden = !event || copying
+  $('#event-menu-copy').textContent = event?.extendedProps.recurring ? '⧉ Copy event series' : '⧉ Copy event'
+  let start = event?.start || date
+  const allDay = event ? event.allDay : selectedAllDay
+  form.elements.allDay.checked = allDay
+  let end = event?.end || selectedEnd || (allDay ? addCalendarDays(start, 1) : new Date(start.getTime() + 3600000))
+  if (event?.extendedProps.recurring && !pendingScope) {
+    const doc = parseCalendar(event.extendedProps.data)
+    const master = doc.getAllSubcomponents('vevent').find(item => !item.hasProperty('recurrence-id'))
+    const series = new ICAL.Event(master)
+    start = series.startDate.toJSDate(); end = series.endDate.toJSDate()
+    originalSeriesStart = start.getTime(); originalSeriesEnd = end.getTime(); originalSeriesAllDay = allDay
+    seriesHasExceptions = doc.getAllSubcomponents('vevent').length > 1 || master.hasProperty('exdate') || master.hasProperty('rdate') || master.getAllProperties('rrule').length !== 1
+    const dtstart = master.getFirstProperty('dtstart')
+    seriesTimezoneRestricted = Boolean(dtstart.getParameter('tzid'))
+    seriesFloating = series.startDate.zone.tzid !== 'UTC' && !seriesTimezoneRestricted
+    const rule = master.getFirstPropertyValue('rrule')?.toString() || ''
+    const parsed = simpleRecurrence(rule)
+    form.elements.repeatEnabled.checked = true
+    form.elements.recurrence.value = parsed ? parsed.frequency : 'custom'
+    if (parsed) {
+      form.elements.repeatInterval.value = parsed.interval
+      form.elements.repeatCount.value = parsed.count
+      form.elements.repeatEnd.value = parsed.count ? 'count' : parsed.until ? 'date' : 'never'
+      if (parsed.until) form.elements.repeatUntil.value = nativeDateValue(master.getFirstPropertyValue('rrule').until.toJSDate())
+    }
+    $('#editor-title').textContent = 'Edit event series'
+  }
+  $('#recurrence-fieldset').hidden = Boolean(pendingScope)
+  form.elements.allDay.disabled = Boolean(pendingScope)
+  if (pendingScope) $('#editor-title').textContent = 'Edit recurring event'
+  updateRecurrenceControls()
+  if (allDay) end = addCalendarDays(end, -1)
+  form.elements.startDate.value = displayDateTime(start).slice(0, 10)
+  form.elements.startTime.value = displayDateTime(start).slice(11)
+  form.elements.endDate.value = displayDateTime(end).slice(0, 10)
+  form.elements.endTime.value = displayDateTime(end).slice(11)
+  form.elements.startPicker.value = nativeDateValue(start)
+  form.elements.endPicker.value = nativeDateValue(end)
+  updateAllDayControls()
+  for (const name of ['startDate', 'startTime', 'endDate', 'endTime']) form.elements[name].setCustomValidity('')
+  if (event) {
+    const component = parseCalendar(event.extendedProps.data).getFirstSubcomponent('vevent')
+    const source = pendingScope ? event.extendedProps : null
+    const color = source ? source.eventColor : componentColor(component)
+    form.elements.eventColor.value = normalizeEventColor(color) || form.elements.eventColor.value
+    form.elements.summary.value = source ? event.title : component.getFirstPropertyValue('summary') || ''
+    form.elements.location.value = source ? source.location : component.getFirstPropertyValue('location') || ''
+    form.elements.description.value = source ? source.description : component.getFirstPropertyValue('description') || ''
+    form.elements.calendar.value = event.extendedProps.collection
+  }
+  if (copying) {
+    copyDraft.start = eventDateTime('start')
+    const displayedEnd = eventDateTime('end')
+    copyDraft.end = form.elements.allDay.checked ? addCalendarDays(displayedEnd, 1) : displayedEnd
+    copyDraft.allDay = form.elements.allDay.checked
+    copyDraft.fields = Object.fromEntries(['summary', 'location', 'description'].map(name => [name, form.elements[name].value]))
+    selectedEvent = null
+    $('#editor-title').textContent = event.extendedProps.recurring ? 'Copy event series' : 'Copy event'
+    $('#delete-event').hidden = true
+  }
+  form.elements.calendar.disabled = Boolean(event) && !copying
+  editor.showModal()
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault()
+  const start = eventDateTime('start'), displayedEnd = eventDateTime('end')
+  const allDay = form.elements.allDay.checked
+  const end = allDay && displayedEnd ? addCalendarDays(displayedEnd, 1) : displayedEnd
+  if (!start || !end) { $('#editor-error').textContent = allDay ? 'Enter valid dates as DD.MM.YYYY.' : 'Enter a valid date and time as DD.MM.YYYY HH:MM.'; return }
+  if (end <= start) { $('#editor-error').textContent = 'The end must be after the start.'; return }
+  const copyDatesChanged = Boolean(copyDraft && (start.getTime() !== copyDraft.start.getTime() || end.getTime() !== copyDraft.end.getTime() || allDay !== copyDraft.allDay))
+  const seriesDatesChanged = originalSeriesStart !== null && (copyDraft ? copyDatesChanged : start.getTime() !== originalSeriesStart || end.getTime() !== originalSeriesEnd || allDay !== originalSeriesAllDay)
+  if (originalSeriesStart !== null && allDay !== originalSeriesAllDay && !recurrenceChanged) {
+    $('#editor-error').textContent = 'Change the repetition settings when converting a series between timed and all-day.'; return
+  }
+  if (seriesHasExceptions && (seriesDatesChanged || recurrenceChanged)) {
+    $('#editor-error').textContent = 'This series has exceptions or additional recurrence dates. Edit its schedule in a CalDAV client to preserve them.'; return
+  }
+  if (seriesTimezoneRestricted && seriesDatesChanged) {
+    $('#editor-error').textContent = 'Edit the schedule of this time-zone-based series in a CalDAV client to preserve its time zone.'; return
+  }
+  if (historyBusy) { $('#editor-error').textContent = 'Wait for the current event change to finish.'; return }
+  if (selectedEvent && !selectedEvent.extendedProps.etag) { $('#editor-error').textContent = 'The server did not provide an event version.'; return }
+  historyBusy = true; updateHistoryButtons()
+  try {
+    const doc = copyDraft ? copyEventCalendar(copyDraft.data, copyDraft.uid) : selectedEvent ? parseCalendar(selectedEvent.extendedProps.data) : new ICAL.Component(['vcalendar', [], []])
+    if (pendingScope) {
+      const changes = {}
+      for (const name of ['summary', 'location', 'description']) {
+        const original = name === 'summary' ? selectedEvent.title : selectedEvent.extendedProps[name]
+        if (form.elements[name].value !== original) changes[name] = form.elements[name].value
+      }
+      if (eventColorChanged) Object.assign(changes, oneCalendarColorChanges(eventColorCleared ? null : form.elements.eventColor.value))
+      applyScopedRecurrence(doc, { ...pendingScope, occurrenceId: selectedEvent.extendedProps.occurrenceId, originalStart: selectedEvent.start, originalEnd: selectedEvent.end, start, end, allDay, changes })
+      const data = doc.toString()
+      const response = await request(selectedEvent.extendedProps.href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-Match': selectedEvent.extendedProps.etag }, body: data })
+      const message = await recordEventChange(selectedEvent.extendedProps.href, selectedEvent.extendedProps.data, data, response.headers.get('ETag'))
+      editor.close(); refreshCalendars(); status.textContent = message
+      return
+    }
+    let item = doc.getFirstSubcomponent('vevent')
+    if (!item) {
+      doc.addPropertyWithValue('version', '2.0'); doc.addPropertyWithValue('prodid', '-//Standalone Calendar//EN')
+      item = new ICAL.Component('vevent'); doc.addSubcomponent(item)
+      item.addPropertyWithValue('uid', newId()); item.addPropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date(), true))
+    } else if (!copyDraft) {
+      const sequence = item.getFirstPropertyValue('sequence')
+      item.updatePropertyWithValue('sequence', Number.isInteger(sequence) && sequence >= 0 ? sequence + 1 : 1)
+      item.updatePropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date(), true))
+    }
+    item.updatePropertyWithValue('last-modified', ICAL.Time.fromJSDate(new Date(), true))
+    for (const name of ['summary', 'location', 'description']) {
+      if (!copyDraft || form.elements[name].value !== copyDraft.fields[name]) item.updatePropertyWithValue(name, form.elements[name].value)
+    }
+    if (eventColorChanged) {
+      for (const [name, value] of Object.entries(oneCalendarColorChanges(eventColorCleared ? null : form.elements.eventColor.value))) {
+        if (value) item.updatePropertyWithValue(name, value)
+        else item.removeAllProperties(name)
+      }
+    }
+    if (copyDraft ? copyDatesChanged : originalSeriesStart === null || seriesDatesChanged) {
+      item.removeAllProperties('duration')
+      const floating = seriesFloating || (!selectedEvent && form.elements.repeatEnabled.checked)
+      item.removeAllProperties('dtstart'); item.removeAllProperties('dtend')
+      const icalDate = date => ICAL.Time.fromData({ year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(), isDate: true })
+      item.addPropertyWithValue('dtstart', allDay ? icalDate(start) : ICAL.Time.fromJSDate(start, !floating))
+      item.addPropertyWithValue('dtend', allDay ? icalDate(end) : ICAL.Time.fromJSDate(end, !floating))
+    }
+    if (recurrenceChanged && (!form.elements.repeatEnabled.checked || form.elements.recurrence.value !== 'custom')) {
+      item.removeAllProperties('rrule')
+      const frequency = form.elements.recurrence.value
+      if (form.elements.repeatEnabled.checked) {
+        const interval = Number(form.elements.repeatInterval.value)
+        const count = form.elements.repeatEnd.value === 'count' ? Number(form.elements.repeatCount.value) : null
+        if (!Number.isInteger(interval) || interval < 1 || interval > 999 || (count !== null && (!Number.isInteger(count) || count < 1 || count > 99999))) throw new Error('Enter a valid recurrence interval and occurrence count')
+        const rule = { freq: frequency, interval }
+        if (count !== null) rule.count = count
+        if (form.elements.repeatEnd.value === 'date') {
+          const untilValue = form.elements.repeatUntil.value
+          if (!untilValue || untilValue < nativeDateValue(start)) throw new Error('The repetition end date must be on or after the start date')
+          if (seriesTimezoneRestricted) throw new Error('Edit the end date of this time-zone-based series in a CalDAV client')
+          const [year, month, day] = untilValue.split('-').map(Number)
+          const endOfDay = new Date(year, month - 1, day, 23, 59, 59)
+          const floating = seriesFloating || (!selectedEvent && form.elements.repeatEnabled.checked)
+          rule.until = allDay ? ICAL.Time.fromData({ year, month, day, isDate: true }) : ICAL.Time.fromJSDate(endOfDay, !floating)
+        }
+        item.addPropertyWithValue('rrule', new ICAL.Recur(rule))
+      }
+    }
+    const href = selectedEvent?.extendedProps.href || `${form.elements.calendar.value.replace(/\/?$/, '/')}${newId()}.ics`
+    const condition = selectedEvent ? { 'If-Match': selectedEvent.extendedProps.etag } : { 'If-None-Match': '*' }
+    const data = doc.toString()
+    const response = await request(href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', ...condition }, body: data })
+    const message = await recordEventChange(href, selectedEvent?.extendedProps.data ?? null, data, response.headers.get('ETag'))
+    editor.close(); refreshCalendars(); status.textContent = message
+  } catch (error) { $('#editor-error').textContent = `${error.message}. Refresh and try again.` }
+  finally { historyBusy = false; updateHistoryButtons() }
+})
+const deleteDialog = $('#delete-dialog')
+const deleteConfirm = $('#delete-confirm')
+const deleteCancel = $('#delete-cancel')
+$('#delete-event').addEventListener('click', () => {
+  if (selectedEvent) {
+    $('#delete-question').textContent = selectedEvent.extendedProps.recurring ? 'Delete the entire event series and all its occurrences?' : 'Are you sure you want to delete this event?'
+    deleteDialog.showModal()
+  }
+})
+deleteCancel.addEventListener('click', () => deleteDialog.close())
+deleteDialog.addEventListener('cancel', event => { if (deleteConfirm.disabled) event.preventDefault() })
+deleteConfirm.addEventListener('click', async () => {
+  if (!selectedEvent || historyBusy) return
+  if (!selectedEvent.extendedProps.etag) { deleteDialog.close(); $('#editor-error').textContent = 'The server did not provide an event version.'; return }
+  historyBusy = true; updateHistoryButtons()
+  deleteConfirm.disabled = true
+  deleteCancel.disabled = true
+  try {
+    await request(selectedEvent.extendedProps.href, { method: 'DELETE', headers: { 'If-Match': selectedEvent.extendedProps.etag } })
+    const message = await recordEventChange(selectedEvent.extendedProps.href, selectedEvent.extendedProps.data, null, null)
+    deleteDialog.close(); editor.close(); refreshCalendars(); status.textContent = message
+  } catch (error) {
+    deleteDialog.close()
+    $('#editor-error').textContent = error.message.includes('403') ? 'Event deletion is disabled on the server.' : error.message
+  } finally {
+    deleteConfirm.disabled = false
+    deleteCancel.disabled = false
+    historyBusy = false; updateHistoryButtons()
+  }
+})
+$('#cancel-event').addEventListener('click', () => editor.close())
+$('#new-event').addEventListener('click', () => openEditor(null))
+function rememberSignIn() {
+  if (!auth.token) return ''
+  if (!AndroidTimeline.rememberCalendarAccount(auth.server, auth.username, auth.token)) {
+    return 'Connected for this session. Android could not save the sign-in.'
+  }
+  sessionStorage.removeItem(legacyCredentialsKey)
+  auth = { server: auth.server, username: auth.username }
+  return ''
+}
+
+function accountConnected() {
+  status.textContent = rememberSignIn()
+  retryConnection.hidden = true
+  updateAccountActions()
+  refreshCalendars()
+  updateHistoryButtons()
+}
+
+async function restoreCalendar() {
+  if (!auth || retryConnection.disabled) return
+  retryConnection.disabled = true
+  try {
+    await loadCalendars()
+    accountConnected()
+  } catch (error) {
+    if (error.status === 401 && AndroidTimeline.forgetCalendarAccount()) {
+      sessionStorage.removeItem(legacyCredentialsKey)
+      auth = null
+      collections = []
+      updateAccountActions()
+      updateHistoryButtons()
+      status.textContent = 'Your RustiCal sign-in expired. Sign in again to sync your calendars.'
+      retryConnection.hidden = true
+    } else {
+      status.textContent = error.message
+      retryConnection.hidden = false
+    }
+  } finally {
+    retryConnection.disabled = false
+  }
+}
+
+retryConnection.addEventListener('click', restoreCalendar)
+$('#disconnect').addEventListener('click', () => {
+  if (!AndroidTimeline.forgetCalendarAccount()) {
+    settingsMessage.textContent = 'Could not clear the saved sign-in. Try again.'
+    return
+  }
+  sessionStorage.removeItem(legacyCredentialsKey)
+  location.reload()
+})
+signIn.addEventListener('click', () => login.showModal())
+const usbSignIn = $('#usb-sign-in')
+const usbSignInStatus = $('#usb-sign-in-status')
+let usbSetupTimer
+function endUsbSetup() {
+  if (usbSetupTimer === undefined) return
+  clearInterval(usbSetupTimer)
+  usbSetupTimer = undefined
+  AndroidTimeline.cancelCalendarUsbSetup()
+  usbSignIn.disabled = false
+  loginForm.querySelector('button[type=submit]').disabled = false
+}
+usbSignIn.addEventListener('click', () => {
+  loginError.hidden = true
+  if (!AndroidTimeline.beginCalendarUsbSetup()) {
+    loginError.textContent = 'Could not start USB setup. Try again.'
+    loginError.hidden = false
+    return
+  }
+  usbSignIn.disabled = true
+  loginForm.querySelector('button[type=submit]').disabled = true
+  usbSignInStatus.hidden = false
+  usbSignInStatus.textContent = 'Waiting for USB calendar setup from your computer…'
+  usbSetupTimer = setInterval(async () => {
+    const result = AndroidTimeline.calendarUsbSetupStatus()
+    if (result === 'waiting') return
+    endUsbSetup()
+    usbSignInStatus.hidden = true
+    if (result === 'connected') {
+      auth = calendarAccount()
+      loginForm.elements.server.value = auth.server
+      loginForm.elements.username.value = auth.username
+      localStorage.setItem(serverKey, auth.server)
+      login.close()
+      await restoreCalendar()
+      focusEvents()
+    } else {
+      loginError.textContent = result === 'expired' ? 'USB setup timed out. Try again.' : 'Could not import the USB sign-in.'
+      loginError.hidden = false
+    }
+  }, 1000)
+})
+login.addEventListener('close', () => {
+  endUsbSetup()
+  usbSignInStatus.hidden = true
+  loginForm.elements.token.value = ''
+})
+loginForm.addEventListener('submit', async event => {
+  event.preventDefault()
+  const connect = loginForm.querySelector('button[type=submit]')
+  connect.disabled = true
+  loginError.hidden = true
+  try {
+    const server = serverAddress(loginForm.elements.server.value)
+    auth = { server, username: loginForm.elements.username.value.trim(), token: loginForm.elements.token.value }
+    await loadCalendars()
+    localStorage.setItem(serverKey, server)
+    accountConnected()
+    loginForm.elements.token.value = ''
+    if (login.open) {
+      login.close()
+      focusEvents()
+    }
+  } catch (error) {
+    auth = null
+    loginError.textContent = error.status === 401 ? 'Check your username and app token.' : error.message
+    loginError.hidden = false
+  } finally {
+    connect.disabled = false
+  }
+})
+if (auth?.server) restoreCalendar()

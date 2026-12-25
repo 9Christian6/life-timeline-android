@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Calendar</title></head>
+<body>
+  <main class="content" aria-label="Calendar">
+    <header class="calendar-actions" aria-label="Calendar toolbar">
+      <div class="calendar-navigation">
+        <button id="calendar-previous" type="button" aria-label="Previous period">‹</button>
+        <button id="calendar-date" type="button" aria-controls="calendar-sidebar" aria-expanded="false"></button>
+        <button id="calendar-next" type="button" aria-label="Next period">›</button>
+      </div>
+      <button id="new-event" class="primary" type="button" aria-label="New event"><span aria-hidden="true">＋</span><span class="new-event-label"> New event</span></button>
+      <div class="calendar-work-actions">
+        <button id="toggle-calendar-sidebar" type="button" aria-label="Calendar menu" aria-controls="calendar-sidebar" aria-expanded="false">⋯</button>
+        <div id="calendar-account-actions">
+          <button id="undo-event" type="button" title="Undo event change" disabled>↶ Undo</button>
+          <button id="redo-event" type="button" title="Redo event change" disabled>↷ Redo</button>
+          <button id="calendar-sign-in" type="button" hidden>Sign in</button>
+        </div>
+      </div>
+    </header>
+    <div id="calendar-status"><p id="status" role="status"></p><button id="retry-calendar" type="button" hidden>Retry connection</button></div>
+    <section id="month-preview" aria-label="Month preview with the current week highlighted"></section>
+    <aside id="calendar-sidebar" aria-label="Calendar controls" hidden>
+      <div class="calendar-mobile-options">
+        <div class="calendar-view-options" aria-label="Calendar view" role="group">
+          <button type="button" data-calendar-view="timeGridDay">Day</button>
+          <button type="button" data-calendar-view="timeGridWeek">Week</button>
+          <button type="button" data-calendar-view="dayGridMonth">Month</button>
+          <button id="calendar-today" type="button">Today</button>
+        </div>
+      </div>
+      <form id="search-form" role="search">
+        <label for="search-query">Search events</label>
+        <div class="search-controls">
+          <input id="search-query" type="search" required placeholder="Title, location, description">
+          <button type="submit">Search</button>
+        </div>
+      </form>
+      <div id="search-results" aria-live="polite"></div>
+      <div class="sidebar-title">Your calendars</div>
+      <div id="calendars"></div>
+      <div class="calendar-actions sidebar-actions">
+        <button id="open-settings" type="button">Calendar settings</button>
+        <button id="calendar-appearance" type="button" class="calendar-mobile-options">Appearance</button>
+        <button id="disconnect" type="button" data-requires-account hidden>Sign out</button>
+      </div>
+    </aside>
+    <section id="calendar" tabindex="0" aria-label="Calendar events"></section>
+  </main>
+  <dialog closedby="any" id="login" aria-labelledby="login-title"><form method="dialog" id="login-form"><h2 id="login-title" tabindex="-1" autofocus>Connect to your calendar</h2><label>RustiCal server<input name="server" type="url" required inputmode="url" placeholder="https://calendar.example.com" autocomplete="url"></label><label>Username<input name="username" required autocomplete="username"></label><label>Calendar app token<input name="token" type="password" required autocomplete="current-password"></label><p>Use the HTTPS address of your RustiCal server and an app token.</p><p id="login-error" role="alert" hidden></p><p id="usb-sign-in-status" role="status" hidden></p><div class="login-actions"><button type="button" id="usb-sign-in">Use USB setup</button><button type="button" id="cancel-login">Cancel</button><button type="submit" class="primary">Connect</button></div></form></dialog>
+  <dialog closedby="any" id="settings" aria-labelledby="settings-title">
+    <div class="settings-heading"><h2 id="settings-title">Calendar settings</h2><button id="close-settings" type="button" aria-label="Close calendar settings">✕</button></div>
+    <div class="settings-body">
+      <section><h3>Display</h3><form id="preferences-form">
+        <label>Accent palette<select name="theme"><option value="blue">Blue</option><option value="violet">Violet</option><option value="forest">Forest</option><option value="dark">Dark blue</option></select></label>
+        <div class="theme-color-controls">
+          <label>Theme color<input name="themeColorPicker" type="color" value="#2563eb"></label>
+          <label>Hex color<input name="themeColorHex" type="text" value="#2563eb" pattern="#[0-9a-fA-F]{6}" maxlength="7" required spellcheck="false" aria-describedby="theme-color-help"></label>
+          <button type="button" id="reset-theme-color">Use default color</button>
+        </div>
+        <p id="theme-color-help">Choose a color or enter a six-digit hex value, such as #2563eb. Each palette has its own color.</p>
+        <label>First day of week<select name="firstDay"><option value="1">Monday</option><option value="0">Sunday</option><option value="6">Saturday</option></select></label>
+        <label>Time format<select name="hourCycle"><option value="24">24-hour</option><option value="12">12-hour</option></select></label>
+        <label class="check-label"><input type="checkbox" name="weekends"> Show weekends</label>
+        <label class="check-label"><input type="checkbox" name="eventColors"> Use event colors from iCalendar</label>
+        <button class="primary" type="submit">Save display settings</button>
+      </form><div class="color-sync" data-requires-account><button type="button" id="sync-existing-colors">Sync existing event colors to OneCalendar</button><p>Adds a matching OneCalendar color to colored events in enabled calendars when they do not already have one.</p></div></section>
+      <section data-requires-account><h3>Calendars</h3><div id="settings-calendars"></div><form id="create-calendar-form"><label>New calendar name<input name="name" required maxlength="120"></label><button type="submit">Create calendar</button></form></section>
+      <section data-requires-account><h3>Connect a calendar app</h3><p>Use your username and a RustiCal app token with this CalDAV address.</p><label>CalDAV address<input id="caldav-url" readonly></label></section>
+      <p id="settings-message" role="status" aria-live="polite"></p>
+    </div>
+  </dialog>
+  <dialog closedby="any" id="editor"><form id="event-form"><div class="editor-heading"><h2 id="editor-title">New event</h2><details id="event-options" class="event-options" hidden><summary aria-label="Event options">⋯</summary><div class="event-options-menu"><button type="button" id="event-menu-copy">⧉ Copy event</button><button type="button" id="event-menu-timer">◷ Start timer</button><button type="button" id="delete-event">Delete event</button></div></details></div><label>Title<input name="summary" required></label><label>Calendar<select name="calendar" required></select></label><label class="all-day-toggle"><input type="checkbox" name="allDay"> All day</label><div class="event-date-time"><label>Start date<span class="date-time-control"><input name="startDate" type="text" placeholder="DD.MM.YYYY" aria-label="Start date (DD.MM.YYYY)" required autocomplete="off"><input name="startPicker" type="date" aria-label="Choose start date"></span></label><label class="event-time">Start time<span class="date-time-control"><input name="startTime" type="text" placeholder="HH:MM" aria-label="Start time (HH:MM)" required autocomplete="off"><button type="button" class="open-clock" data-clock-for="start" aria-label="Choose start time with clock">◷</button></span></label></div><div class="event-date-time"><label>End date<span class="date-time-control"><input name="endDate" type="text" placeholder="DD.MM.YYYY" aria-label="End date (DD.MM.YYYY)" required autocomplete="off"><input name="endPicker" type="date" aria-label="Choose end date"></span></label><label class="event-time">End time<span class="date-time-control"><input name="endTime" type="text" placeholder="HH:MM" aria-label="End time (HH:MM)" required autocomplete="off"><button type="button" class="open-clock" data-clock-for="end" aria-label="Choose end time with clock">◷</button></span></label></div><fieldset id="recurrence-fieldset" class="recurrence-controls"><legend>Repetition</legend><label class="repeat-toggle"><input type="checkbox" name="repeatEnabled" aria-controls="recurrence-details"> Repeat this event</label><div id="recurrence-details" hidden><label>Frequency<select name="recurrence"><option value="DAILY">Daily</option><option value="WEEKLY">Weekly</option><option value="MONTHLY">Monthly</option><option value="YEARLY">Yearly</option><option value="custom" hidden>Existing custom rule</option></select></label><label>Repeat every<input name="repeatInterval" type="number" min="1" max="999" value="1"></label><label>Ends<select name="repeatEnd"><option value="never">Never</option><option value="date">On a date</option><option value="count">After a number of occurrences</option></select></label><label id="repeat-until-label" hidden>Last date<input name="repeatUntil" type="date"></label><label id="repeat-count-label" hidden>Number of occurrences<input name="repeatCount" type="number" min="1" max="99999"></label><p id="recurrence-note"></p></div></fieldset><div class="event-color"><label>Color<input type="color" name="eventColor" value="#0077b8" aria-describedby="event-color-help"></label><button type="button" id="reset-event-color">Use default color</button><p id="event-color-help">OneCalendar uses its nearest event palette color. Enable event colors in display settings to show them here.</p></div><label>Location<input name="location"></label><label>Description<textarea name="description"></textarea></label><p id="editor-error" role="alert"></p><div class="actions"><button type="button" id="cancel-event">Cancel</button><button class="primary">Save</button></div></form></dialog>
+  <dialog closedby="any" id="recurrence-scope-dialog" aria-labelledby="recurrence-scope-title">
+    <form id="recurrence-scope-form"><h2 id="recurrence-scope-title">Apply changes to</h2><p class="scope-description">Choose which events in this series to change.</p>
+      <label class="scope-choice"><input type="radio" name="scope" value="one" checked><span><strong>This event</strong><small>Only the selected occurrence</small></span></label>
+      <label class="scope-choice"><input type="radio" name="scope" value="following"><span><strong>This and following events</strong><small>The selected occurrence and later ones</small></span></label>
+      <label class="scope-choice"><input type="radio" name="scope" value="range"><span><strong>Date range</strong><small>Occurrences between two dates</small></span></label>
+      <div id="scope-dates" hidden><label>From<input type="date" name="from"></label><label>Through<input type="date" name="to"></label></div>
+      <label id="scope-series" class="scope-choice"><input type="radio" name="scope" value="series"><span><strong>Entire series</strong><small>Edit the series and its repeat rule</small></span></label>
+      <p id="scope-error" role="alert"></p><div class="actions"><button type="button" id="scope-cancel">Cancel</button><button type="submit" class="primary">Continue</button></div>
+    </form>
+  </dialog>
+  <dialog closedby="any" id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-question">
+    <h2 id="delete-title">Delete event?</h2>
+    <p id="delete-question">Are you sure you want to delete this event?</p>
+    <div class="actions"><button type="button" id="delete-cancel" autofocus>Cancel</button><button type="button" id="delete-confirm" class="delete-confirm">Delete event</button></div>
+  </dialog>
+  <dialog closedby="any" id="clock-dialog" aria-labelledby="clock-title">
+    <h2 id="clock-title">Choose time</h2>
+    <div class="clock-time" aria-label="Selected time">
+      <button type="button" id="clock-hours" aria-label="Choose hours"></button><span>:</span><button type="button" id="clock-minutes" aria-label="Choose minutes"></button>
+    </div>
+    <p id="clock-instructions"></p>
+    <div id="clock-face" class="clock-face" role="group" aria-label="Choose hours"></div>
+    <label class="clock-exact-minute">Exact minute<input id="clock-minute-input" type="number" min="0" max="59" step="1" inputmode="numeric"></label>
+    <div class="actions"><button type="button" id="clock-cancel">Cancel</button><button type="button" class="primary" id="clock-apply">Apply</button></div>
+  </dialog>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

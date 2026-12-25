@@ -1,0 +1,108 @@
+/* Palette and controls adapted from RustiCal's frontend stylesheet (AGPL-3.0). */
+:root {
+  color-scheme: light;
+  --background-color-01: #f5f7fa;
+  --background-color-02: #eceef2;
+  --background-color-03: #fff;
+  --background-color-04: #f8f9fb;
+  --border: #e2e5ea;
+  --text: #111827;
+  --text-muted: #6b7280;
+  --theme-accent: #2563eb;
+  --theme-on-accent: #fff;
+  --accent-text: color-mix(in srgb, var(--theme-accent) 50%, var(--text));
+  --accent-tint: color-mix(in srgb, var(--theme-accent), var(--background-color-03) 88%);
+  --danger: #dc2626;
+  --shadow: rgb(0 0 0 / 6%);
+  --shadow-md: rgb(0 0 0 / 10%);
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 1em;
+  --interface-font: "Noto Sans", system-ui, Helvetica, Arial, sans-serif;
+  accent-color: var(--theme-accent);
+  font: 15px/1.6 var(--font-family, var(--interface-font));
+  color: var(--text);
+  background: var(--background-color-01);
+}
+
+:root[data-color-scheme="dark"] {
+  color-scheme: dark;
+  --background-color-01: #121929;
+  --background-color-02: #1e293b;
+  --background-color-03: #181f31;
+  --background-color-04: #28334c;
+  --border: #2d3a52;
+  --text: #e2e8f0;
+  --text-muted: #94a3b8;
+  --danger: #ef4444;
+  --shadow: rgb(0 0 0 / 25%);
+  --shadow-md: rgb(0 0 0 / 40%);
+}
+
+:root[data-custom-palette] {
+  --background-color-02: color-mix(in srgb, var(--background-color-03), var(--text) 10%);
+  --background-color-04: color-mix(in srgb, var(--background-color-03), var(--text) 5%);
+  --border: color-mix(in srgb, var(--background-color-03), var(--text) 17%);
+  --text-muted: color-mix(in srgb, var(--text), var(--background-color-03) 24%);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+button, input, select, textarea { font: inherit; }
+a { color: var(--accent-text); }
+
+button {
+  padding: .5em 1em;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background-color-03);
+  color: var(--text);
+  font-size: .9em;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+button:enabled:hover {
+  background: var(--background-color-02);
+  border-color: color-mix(in srgb, var(--border), var(--text) 15%);
+}
+
+button:disabled { opacity: .55; cursor: default; }
+
+button.primary {
+  background: var(--theme-accent);
+  border-color: var(--theme-accent);
+  color: var(--theme-on-accent);
+  font-weight: 600;
+}
+
+button.primary:enabled:hover {
+  background: color-mix(in srgb, var(--theme-accent), var(--theme-on-accent) 10%);
+}
+
+input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  background: var(--background-color-04);
+  color: var(--text);
+  font-size: .9rem;
+  line-height: 1.4;
+}
+
+:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 2px; }
+
+dialog {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--background-color-03);
+  color: var(--text);
+  box-shadow: 0 20px 60px var(--shadow-md);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+  backdrop-filter: blur(2px);
+}
