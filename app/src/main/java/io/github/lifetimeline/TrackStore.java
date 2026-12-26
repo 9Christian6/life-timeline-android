@@ -60,13 +60,13 @@ final class TrackStore {
 
     private final File transport;
 
-    void transportStarted(long time) throws IOException {
+    void recordBoundary(long time) throws IOException {
         try (DataOutputStream out = new DataOutputStream(new FileOutputStream(transport, true))) {
             out.writeLong(time);
         }
     }
 
-    private NavigableSet<Long> transportStarts() {
+    private NavigableSet<Long> boundaries() {
         NavigableSet<Long> starts = new TreeSet<>();
         if (!transport.exists()) return starts;
         try (DataInputStream input = new DataInputStream(new BufferedInputStream(new FileInputStream(transport)))) {
@@ -74,7 +74,7 @@ final class TrackStore {
         } catch (EOFException end) {
             return starts;
         } catch (IOException error) {
-            // Avoid automatic joins when transport history is unavailable.
+            // Avoid automatic joins when boundary history is unavailable.
             return null;
         }
     }
@@ -155,7 +155,7 @@ final class TrackStore {
         Point outingStart = null;
         double outingDistance = 0;
         long previousStart = 0;
-        NavigableSet<Long> starts = transportStarts();
+        NavigableSet<Long> starts = boundaries();
 
         for (Walk walk : walks) {
             Summary summary = cache.get(walk);

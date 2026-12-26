@@ -6,7 +6,7 @@ import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.Map;
 
-// Run with java -ea after compiling alongside the four platform-independent tracking classes.
+// Run with java -ea after compiling alongside the platform-independent tracking classes.
 public final class WalkRegression {
     private static TrackStore.Point point(int meters) {
         return TrackStore.Point.fromDegrees(meters / 111_195.0, 0);
@@ -18,8 +18,59 @@ public final class WalkRegression {
         return walk;
     }
 
+    private static void trace(java.util.List<Movement.Fix> fixes, int start, int step,
+                              int count, DayLog.Mode mode) {
+        for (int i = 0; i < count; i++) {
+            fixes.add(new Movement.Fix(fixes.size() * 15_000L, "", point(start + i * step), 5, mode));
+        }
+    }
+
+    private static void testDays() {
+        var gym = new Movement.Place("Gym", "Bouldering", point(500), 75);
+        var data = new java.util.ArrayList<Movement.Fix>();
+        trace(data, 0, 100, 4, DayLog.Mode.Driving);
+        trace(data, 340, 15, 11, DayLog.Mode.Walking);
+        trace(data, 500, 0, 60, DayLog.Mode.Stationary);
+        trace(data, 500, -15, 11, DayLog.Mode.Walking);
+        trace(data, 300, -100, 4, DayLog.Mode.Driving);
+        var day = Movement.interpret(data, java.util.List.of(gym), java.util.List.of());
+        assert day.size() == 5;
+        assert day.get(1).label().equals("Incidental walking");
+        assert day.get(2).label().equals("Bouldering");
+        assert day.get(3).label().equals("Incidental walking");
+        var stop = day.get(2);
+        var change = new Movement.Correction(stop.first().time(), stop.last().time(), "Shopping");
+        assert Movement.interpret(data, java.util.List.of(gym), java.util.List.of(change))
+                .get(2).label().equals("Shopping");
+        assert data.get(20).mode() == DayLog.Mode.Stationary;
+        var suggestions = new Movement.Suggestions();
+        var unknown = Movement.interpret(data, java.util.List.of(), java.util.List.of());
+        suggestions.add("Monday", unknown);
+        suggestions.add("Monday", unknown);
+        assert suggestions.frequent().isEmpty();
+        suggestions.add("Tuesday", unknown);
+        assert suggestions.frequent().size() == 1;
+        data.clear();
+        trace(data, 0, 100, 3, DayLog.Mode.Driving);
+        trace(data, 200, 15, 21, DayLog.Mode.Walking);
+        trace(data, 500, 0, 90, DayLog.Mode.Stationary);
+        trace(data, 500, -15, 30, DayLog.Mode.Walking);
+        var hike = Movement.interpret(data, java.util.List.of(), java.util.List.of());
+        assert hike.get(1).label().equals("Walking");
+        assert hike.get(2).label().equals("Walk stop");
+        assert hike.get(3).label().equals("Walking");
+        var destination = Movement.interpret(data, java.util.List.of(gym), java.util.List.of());
+        assert destination.get(1).label().equals("Walking");
+        assert destination.get(2).label().equals("Bouldering");
+        data.clear();
+        trace(data, 0, 0, 1, DayLog.Mode.Driving);
+        data.add(new Movement.Fix(600_000, "", point(500), 5, DayLog.Mode.Driving));
+        assert Movement.interpret(data, java.util.List.of(), java.util.List.of()).size() == 2;
+    }
+
     public static void main(String[] args) throws Exception {
-        assert WalkRegression.class.desiredAssertionStatus();
+        if (!WalkRegression.class.desiredAssertionStatus()) throw new IllegalStateException("Use -ea");
+        testDays();
         assert DayLog.classify(true, false, false, 0, false) == DayLog.Mode.Driving;
         assert DayLog.classify(false, false, false, 12, true) == DayLog.Mode.Driving;
         assert DayLog.classify(false, true, false, 12, true) == DayLog.Mode.Cycling;
@@ -45,7 +96,7 @@ public final class WalkRegression {
         tracks.save(sight);
         tracks.save(leg(3_841_000, 330));
         assert tracks.history(new HashMap<>(), Map.of()).size() == 1;
-        tracks.transportStarted(600_000);
+        tracks.recordBoundary(600_000);
         assert tracks.history(new HashMap<>(), Map.of()).size() == 2;
         var links = new HashMap<String, String>();
         for (var walk : tracks.list()) links.put(walk.file().getName(), "manual");

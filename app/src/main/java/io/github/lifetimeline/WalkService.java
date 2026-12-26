@@ -61,6 +61,10 @@ public final class WalkService extends Service implements LocationListener {
     private NotificationManager notifications;
     private TrackStore store;
     private DayLog dayLog;
+    private PlaceRules rules;
+    private Movement.Place nearby;
+    private long enteredAt;
+    private boolean atDestination;
     private final DayLog.Visit visit = new DayLog.Visit();
     private Location journalPrevious;
     private long drivingUntil;
@@ -69,7 +73,7 @@ public final class WalkService extends Service implements LocationListener {
     private void markTransport(long time) {
         if (transportRecorded) return;
         try {
-            store.transportStarted(time);
+            store.recordBoundary(time);
             transportRecorded = true;
         } catch (IOException error) {
             fail("Could not save transport history", error);
@@ -125,6 +129,7 @@ public final class WalkService extends Service implements LocationListener {
         locationManager = getSystemService(LocationManager.class);
         store = new TrackStore(getFilesDir());
         dayLog = new DayLog(getFilesDir());
+        rules = new PlaceRules(this);
         try {
             startForeground(NOTIFICATION_ID, notification("Starting walk detection…"),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
@@ -307,17 +312,37 @@ public final class WalkService extends Service implements LocationListener {
         if (!usingTransport() && mode == DayLog.Mode.Driving) drivingUntil = elapsedMillis(fix) + 60_000;
         if (!usingTransport() && elapsedMillis(fix) < drivingUntil) mode = DayLog.Mode.Driving;
         if (prior == null && !usingTransport() && mode == DayLog.Mode.Stationary) mode = DayLog.Mode.Unknown;
+        DayLog.Mode observation = mode;
+        Movement.Place site = usingTransport() || mode == DayLog.Mode.Driving || fix.getAccuracy() > 50
+                ? null : Movement.nearest(rules.places(), point(fix));
+        if (prior == null || !java.util.Objects.equals(nearby, site)) {
+            enteredAt = elapsedMillis(fix);
+            nearby = site;
+            atDestination = false;
+        }
+        boolean knownVisit = site != null && elapsedMillis(fix) - enteredAt >= Movement.DWELL;
+        if (knownVisit && site.destination() && !atDestination) {
+            finishCandidate();
+            // Keep walks to and from a destination separate when history is regrouped.
+            try {
+                store.recordBoundary(fix.getTime());
+            } catch (IOException error) {
+                fail("Could not save visit boundary", error);
+                return;
+            }
+            atDestination = true;
+        }
         boolean visiting = false;
         if (prior == null || usingTransport() || mode == DayLog.Mode.Driving) visit.reset();
-        else if (fix.getAccuracy() <= 30 && visit.staying(elapsedMillis(fix), point(fix))) {
+        else if (knownVisit || (fix.getAccuracy() <= 30 && visit.staying(elapsedMillis(fix), point(fix)))) {
             visiting = true;
             mode = DayLog.Mode.Stationary;
             pauseTrack();
             requestLocations(IDLE_INTERVAL_MS);
-            setStatus("Recording daily locations · stopped here");
+            setStatus(knownVisit ? "Visiting · " + site.activity() : "Recording daily locations · stopped here");
         }
         try {
-            dayLog.append(fix.getTime(), point(fix), fix.getAccuracy(), mode);
+            dayLog.append(fix.getTime(), point(fix), fix.getAccuracy(), observation);
         } catch (IOException error) {
             fail("Could not save daily locations. Check device storage", error);
             return;

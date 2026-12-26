@@ -61,28 +61,32 @@ final class DayLog {
         return names;
     }
 
-    String summary(String date) throws IOException {
-        StringBuilder text = new StringBuilder();
-        String mode = null, start = "", end = "";
-        long previous = 0;
-        try (BufferedReader reader = new BufferedReader(new FileReader(new File(directory, date + ".csv")))) {
+    List<Movement.Fix> read(String date) throws IOException {
+        List<Movement.Fix> fixes = new ArrayList<>();
+        File file = new File(directory, LocalDate.parse(date) + ".csv");
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 String[] row = line.split(",");
                 if (row.length != 6) continue;
-                long time;
-                try { time = Long.parseLong(row[0]); }
-                catch (NumberFormatException ignored) { continue; }
-                if (!row[2].equals(mode) || time - previous > 120_000) {
-                    if (mode != null) text.append(start).append("–").append(end).append("  ").append(mode).append('\n');
-                    start = row[1];
-                    mode = row[2];
+                try {
+                    TrackStore.Point point = new TrackStore.Point(Integer.parseInt(row[3]), Integer.parseInt(row[4]));
+                    fixes.add(new Movement.Fix(Long.parseLong(row[0]), row[1], point,
+                            Float.parseFloat(row[5]), Mode.valueOf(row[2])));
+                } catch (IllegalArgumentException ignored) {
+                    // Ignore incomplete or damaged observations.
                 }
-                end = row[1];
-                previous = time;
             }
         }
-        if (mode != null) text.append(start).append("–").append(end).append("  ").append(mode);
+        return fixes;
+    }
+
+    String summary(String date) throws IOException {
+        StringBuilder text = new StringBuilder();
+        for (var part : Movement.interpret(read(date), List.of(), List.of())) {
+            text.append(part.first().clock()).append("–").append(part.last().clock())
+                    .append("  ").append(part.label()).append('\n');
+        }
         return text.toString();
     }
 }
