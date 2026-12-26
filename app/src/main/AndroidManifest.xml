@@ -25,6 +25,7 @@
         <activity android:name=".VideoPlayerActivity" android:exported="false"
             android:theme="@android:style/Theme.Material.NoActionBar" />
         <activity android:name=".WalkTrackingActivity" android:exported="false" />
+        <activity android:name=".MovementActivity" android:exported="false" />
         <activity android:name=".WalkDetailActivity" android:exported="false" />
         <activity android:name=".CalDavSetupActivity" android:exported="false" />
         <service android:name=".WalkService" android:exported="false" android:foregroundServiceType="location" />

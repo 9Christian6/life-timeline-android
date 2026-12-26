@@ -195,17 +195,8 @@ public final class WalkTrackingActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this).setTitle("Daily location history")
-                .setItems(dates, (dialog, index) -> disk.execute(() -> {
-                    String result;
-                    try { result = log.summary(dates[index]); }
-                    catch (java.io.IOException error) { result = "Could not read location history"; }
-                    String summary = result;
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) new AlertDialog.Builder(this)
-                                .setTitle(dates[index]).setMessage(summary)
-                                .setPositiveButton(android.R.string.ok, null).show();
-                    });
-                })).show();
+                .setItems(dates, (dialog, index) -> startActivity(new Intent(this, MovementActivity.class)
+                        .putExtra("date", dates[index]))).show();
     }
 
     private void refresh() {

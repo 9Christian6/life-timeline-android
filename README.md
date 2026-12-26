@@ -40,3 +40,31 @@ node --test calendar/test/*.test.js
 ```
 
 For the locally signed update APK, use `./package-release.sh` with Android SDK Build Tools 36. It uses the signing key in `~/.local/share/life-timeline/android-signing/` and writes `app/build/outputs/apk/release/LifeTimeline.apk`. Keep that key to sign updates to the installed app.
+
+## Daily movement and places
+
+Open **Walks → Manage recordings → Daily location history** and choose a day.
+Green shows walks, blue driving, orange cycling, purple visits and gray minor or uncertain movement.
+Tap an activity to zoom, change its label for that interval, or save its location.
+A saved place uses the center of the stop or the last point of a movement.
+Choose a name, activity and radius (20–500 m). For example, save your climbing gym
+as Bouldering. This label is an inference from your visit, not an exercise measurement.
+A three-minute visit ends a live walk at a destination. Choose Sightseeing to allow
+a walk to continue through the stop. Short approaches beside a drive or bike ride
+are labeled incidental. Location gaps over two minutes break map lines.
+
+**Places** lists saved rules and suggests locations visited for at least ten minutes on
+two distinct days. Review the coordinates before naming a place. Edit or forget a rule
+there. Rules and manual interval corrections are private to the phone. Daily history
+is recalculated when opened using the original CSV observations. Corrections take
+priority over place labels and can be reset. Existing exported walks, calendar events
+and previously recorded walk boundaries are left intact. Map tiles come from
+OpenStreetMap, which receives requests for the viewed area.
+
+Run the standalone movement regression checks with JDK 17 from the project root.
+
+```sh
+classes=$(mktemp -d)
+javac -d "$classes" app/src/main/java/io/github/lifetimeline/{DayLog,Movement,OutingBoundary,TrackStore,WalkCandidate}.java tests/WalkRegression.java
+java -ea -cp "$classes" io.github.lifetimeline.WalkRegression
+```
