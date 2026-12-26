@@ -59,9 +59,12 @@ h1 { font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -.03em; line-height: 
 #walk-tracking > div { display: flex; flex-wrap: wrap; gap: 8px; }
 #movement-history { margin-top: 12px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 #movement-title { margin-bottom: 10px; font-size: 1.15rem; }
-.movement-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 12px; }
-.movement-controls label { display: grid; min-width: 0; max-width: 100%; }
-#movement-date { max-width: 100%; }
+.movement-controls { margin-bottom: 12px; }
+#movement-days > .day { margin-bottom: 12px; }
+#movement-days > .day:last-child { margin-bottom: 0; }
+.movement-month { margin: 18px 0 8px; font-size: 1.05rem; }
+.movement-card-status { margin: 0 0 8px; color: var(--muted); font-size: .88rem; }
+.movement-card-content[aria-busy="true"]:empty { min-block-size: clamp(210px, 38vh, 330px); }
 #photo-streak {
   width: fit-content;
   margin: 9px 0 0;
