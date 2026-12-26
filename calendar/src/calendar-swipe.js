@@ -1,8 +1,8 @@
 import { releaseVelocity, settleMotion } from './page-motion.js'
 
-const TOUCH_SLOP = 10
+const TOUCH_SLOP = 14
 const AXIS_RATIO = 1.25
-const FLICK_SPEED = .45
+const FLICK_SPEED = .40
 const VELOCITY_WINDOW = 100
 const MAX_PREVIEWS = 5
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -89,18 +89,15 @@ export function attachCalendarSwipe(element, {
   reducedMotion.addEventListener('change', refreshPreviews)
 
   function move(page) {
-    page.frame = undefined
-    page.paintedOffset = page.offset
     page.surface.style.transform = translate(page.offset)
     for (const [direction, host] of page.previews) {
       host.style.transform = translate(page.offset + direction * page.width)
     }
   }
 
-  async function finish(page, direction, velocity = 0) {
+  async function finish(page, direction) {
     const target = direction ? -direction * page.width : 0
-    const from = page.paintedOffset
-    cancelAnimationFrame(page.frame)
+    const from = page.offset
     let animations = []
     let committed = false
     const hasDestination = page.previews.some(([side]) => side === direction)
@@ -111,9 +108,13 @@ export function attachCalendarSwipe(element, {
     }
     try {
       if (!reducedMotion.matches && page.moving && from !== target) {
-        const options = { ...settleMotion(target - from, page.width, velocity), fill: 'forwards' }
+        const { duration, easing, lead } = settleMotion(!direction, Math.abs(from) / page.width)
+        // Paint the initial progress at release instead of repeating the last touch frame
+        // while the compositor starts. A quintic tail is itself a scaled quintic.
+        const first = from + (target - from) * lead
+        const options = { duration, easing, fill: 'both' }
         const slide = (node, shift) => node.animate([
-          { transform: translate(from + shift) }, { transform: translate(target + shift) },
+          { transform: translate(first + shift) }, { transform: translate(target + shift) },
         ], options)
         animations = [
           slide(page.surface, 0),
@@ -169,7 +170,7 @@ export function attachCalendarSwipe(element, {
     if (finger.clientX < TOUCH_SLOP || finger.clientX > innerWidth - TOUCH_SLOP) return
     gesture = {
       grid, surface: grid, id: finger.identifier, x: finger.clientX, y: finger.clientY, time: event.timeStamp,
-      samples: [{ x: finger.clientX, time: event.timeStamp }], offset: 0, paintedOffset: 0, previews: [],
+      samples: [{ x: finger.clientX, time: event.timeStamp }], offset: 0, previews: [],
     }
   }, { passive: true })
 
@@ -224,10 +225,10 @@ export function attachCalendarSwipe(element, {
     }
     // Do not uncover an empty page while the idle preview cache is warming.
     const available = gesture.previews.some(([side]) => side === -Math.sign(dx))
-    gesture.offset = available ? Math.max(-gesture.width, Math.min(dx, gesture.width)) : 0
-    if (!gesture.moving || gesture.frame !== undefined) return
-    const page = gesture
-    page.frame = requestAnimationFrame(() => move(page))
+    const travel = Math.sign(dx) * Math.max(0, Math.abs(dx) - TOUCH_SLOP)
+    gesture.offset = available ? Math.max(-gesture.width, Math.min(travel, gesture.width)) : 0
+    // Touch moves are already frame-coalesced in WebView. Write only transforms here.
+    if (gesture.moving) move(gesture)
   }, { capture: true, passive: false })
 
   element.addEventListener('touchcancel', cancel, { passive: true })
@@ -242,19 +243,21 @@ export function attachCalendarSwipe(element, {
     const finger = event.changedTouches[0]
     const dx = finger.clientX - page.x
     const velocity = releaseVelocity(page.samples, finger.clientX, event.timeStamp)
-    const flick = Math.abs(dx) >= 24 && Math.sign(dx) * velocity >= FLICK_SPEED
+    const elapsed = event.timeStamp - page.time
+    const speed = elapsed > 0 && elapsed <= 130 ? dx / elapsed : velocity
+    const flick = Math.abs(dx) >= 24 && Math.sign(dx) * speed >= FLICK_SPEED
     const farEnough = Math.abs(dx) >= Math.min(100, page.width * .32)
     const direction = !event.touches.length && finger.identifier === page.id && (flick || farEnough)
       ? (dx < 0 ? 1 : -1) : 0
     settling = true
     if (event.cancelable) event.preventDefault()
-    // Flush the last drag sample before the first compositor frame.
-    if (page.moving && page.frame !== undefined) {
-      cancelAnimationFrame(page.frame)
+    // WebView can coalesce the last few touch moves into the lift event.
+    if (page.moving && direction && page.previews.some(([side]) => side === direction)) {
+      page.offset = -direction * Math.min(page.width, Math.max(0, Math.abs(dx) - TOUCH_SLOP))
       move(page)
     }
     // Finish FullCalendar's touch handlers before swapping out the view.
-    queueMicrotask(() => { void finish(page, direction, velocity) })
+    queueMicrotask(() => { void finish(page, direction) })
   }, { capture: true })
 
   return { isPaging: () => settling || Boolean(gesture?.locked), schedulePreviews, refreshPreviews }

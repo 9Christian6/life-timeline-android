@@ -407,7 +407,7 @@ const monthSwipe = attachCalendarSwipe($('#month-preview'), {
 })
 
 function openNewCalendarEvent(start, end, allDay) {
-  if (calendarSwipe.isPaging()) return
+  if (calendarSwipe.isPaging() || document.querySelector('dialog:modal')) return
   // Let the pointer sequence finish before the editor starts handling outside clicks.
   requestAnimationFrame(() => {
     if (!calendarSwipe.isPaging() && !document.querySelector('dialog:modal')) {
@@ -456,7 +456,7 @@ const calendar = new Calendar($('#calendar'), {
   headerToolbar: narrowCalendar.matches ? false : fullToolbar,
   events: (range, success, failure) => calendarSwipeEvents.load(range).then(success).catch(error => { status.textContent = error.message; failure(error) }),
   eventClick: info => {
-    if (calendarSwipe.isPaging()) return
+    if (calendarSwipe.isPaging() || document.querySelector('dialog:modal')) return
     if (info.event.extendedProps.recurring) chooseRecurrenceScope(info.event)
     else openEditor(info.event)
   }

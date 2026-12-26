@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { releaseVelocity, settleMotion } from '../src/page-motion.js'
+import { releaseVelocity, progress } from '../src/page-motion.js'
 
 test('release uses recent motion and stops after a hold', () => {
   const samples = [{ time: 0, x: 100 }, { time: 55, x: 20 }, { time: 84, x: 49 }]
@@ -8,13 +8,30 @@ test('release uses recent motion and stops after a hold', () => {
   assert.equal(releaseVelocity(samples, 49, 180), 0)
 })
 
-test('short returns and fast flicks settle sooner with a bounded release slope', () => {
-  const slow = settleMotion(300, 400, 0)
-  const fast = settleMotion(300, 400, 2)
-  assert.ok(fast.duration < slow.duration)
-  assert.ok(settleMotion(30, 400, 0).duration < slow.duration)
-  assert.deepEqual(settleMotion(-300, 400, -2), fast)
-  assert.deepEqual(settleMotion(300, 400, -2), slow)
-  assert.equal(slow.easing, 'cubic-bezier(.30, 0, .36, 1)')
-  assert.ok(settleMotion(1, 400, 9).duration >= 95)
+test('page decelerates throughout the measured release and settles without overshoot', () => {
+  for (const [ms, fraction] of [[0, 0], [100, .60], [200, .87], [300, .97], [400, .996], [600, 1]]) {
+    assert.ok(Math.abs(progress(ms / 600) - fraction) < .01)
+  }
+  for (let i = 1; i < 100; i++) {
+    assert.ok(progress(i / 100) < 1)
+    assert.ok(progress(i / 100) > progress((i - 1) / 100))
+  }
+})
+
+test('release advances immediately and preserves the quintic tail', async () => {
+  const { settleMotion } = await import('../src/page-motion.js')
+  const original = globalThis.CSS
+  try {
+    globalThis.CSS = { supports: () => true }
+    for (const distance of [.1, .25, .4, .9]) {
+      const { duration, lead } = settleMotion(false, distance)
+      assert.ok(lead > 0 && lead < .36)
+      assert.ok(duration > 530 && duration < 600)
+      const half = lead + (1 - lead) * progress(.5)
+      assert.ok(Math.abs(half - progress(1 - duration / 1160)) < 1e-8)
+    }
+  } finally {
+    if (original === undefined) delete globalThis.CSS
+    else globalThis.CSS = original
+  }
 })
