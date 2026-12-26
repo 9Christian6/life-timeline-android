@@ -1,4 +1,4 @@
-export function attachMovementHistory({ get, renderDay, loadPhotos, monthLabel, onMonths, viewportLine }) {
+export function attachMovementHistory({ get, renderDay, loadPhotos, monthLabel, onScrollStops, viewportLine }) {
   const panel = document.getElementById('movement-history');
   const places = document.getElementById('movement-places');
   const status = document.getElementById('movement-status');
@@ -39,7 +39,8 @@ export function attachMovementHistory({ get, renderDay, loadPhotos, monthLabel, 
     node.className = 'day';
     node.dataset.movementDay = day;
     header.className = 'day-header';
-    title.textContent = day === 'undated' ? 'Undated walks' : dateFormat.format(new Date(day));
+    const label = day === 'undated' ? 'Undated walks' : dateFormat.format(new Date(day));
+    title.textContent = label;
     note.className = 'movement-card-status';
     note.hidden = true;
     note.setAttribute('role', 'status');
@@ -47,7 +48,7 @@ export function attachMovementHistory({ get, renderDay, loadPhotos, monthLabel, 
     content.setAttribute('aria-busy', 'true');
     header.append(title);
     node.append(header, note, content);
-    return { day, node, note, content, nearby: false, map: null, request: null, view: null };
+    return { day, label, node, note, content, nearby: false, map: null, request: null, view: null };
   }
 
   function saveView(card) {
@@ -187,7 +188,17 @@ export function attachMovementHistory({ get, renderDay, loadPhotos, monthLabel, 
         next = node.nextElementSibling;
       }
       for (const card of cards.values()) observer.observe(card.node);
-      onMonths([...months]);
+      const stops = months.size > 1
+        ? [...months.values()].map(heading => [heading.textContent, heading])
+        : dates.map(day => {
+          const { label, node } = cards.get(day);
+          return [label, node];
+        });
+      if (hasUndated) {
+        const { label, node } = cards.get('undated');
+        stops.push([label, node]);
+      }
+      onScrollStops(stops);
       showStatus(days.length ? '' : 'No walks or destinations recorded yet.');
       refreshNearby();
     } catch (error) {

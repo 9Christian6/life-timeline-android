@@ -59,7 +59,7 @@ mediaDisplay.addEventListener('touchend', event => {
 let library;
 let currentView = new URLSearchParams(location.search).get('view') === 'walks' ? 'walks' : 'timeline';
 let months = [];
-let walkMonths = [];
+let walkStops = [];
 let firstMonth = 0;
 let nextMonth = 0;
 let scrollingFrame = 0;
@@ -165,7 +165,7 @@ const walkTrackingStatus = byId('walk-tracking-status');
 const walkTrackingToggle = byId('toggle-walk-tracking');
 const movementHistory = attachMovementHistory({
   get, renderDay: renderMovementDay, loadPhotos: loadMovementPhotos, monthLabel,
-  onMonths: updateWalkMonths, viewportLine: viewportMonthLine,
+  onScrollStops: updateWalkStops, viewportLine: viewportMonthLine,
 });
 window.updateWalkTracking = () => {
   const { enabled, busy, status } = JSON.parse(AndroidTimeline.walkTracking());
@@ -316,44 +316,52 @@ function viewportMonthLine() {
   return document.querySelector('.app-header').getBoundingClientRect().bottom + 18;
 }
 
-const scrubberMonths = () => currentView === 'walks' ? walkMonths : months;
+const scrubberStops = () => currentView === 'walks' ? walkStops : months;
 
-function updateWalkMonths(anchors) {
-  walkMonths = anchors;
+function updateWalkStops(stops) {
+  walkStops = stops;
   if (currentView === 'walks') updateMonthScrubber();
 }
 
 function updateMonthScrubber() {
-  const total = scrubberMonths().length;
+  const walks = currentView === 'walks';
+  const total = scrubberStops().length;
+  monthScrubber.classList.toggle('walk-scrollbar', walks);
+  monthRange.setAttribute('aria-label', walks ? 'Jump through walks' : 'Scroll to month');
   monthScrubber.hidden = total < 2 || !['timeline', 'photos', 'walks'].includes(currentView);
   monthRange.max = Math.max(0, total - 1);
-  if (currentView === 'walks' && total) setCurrentMonth(visibleWalkMonth());
+  if (walks && total) setCurrentMonth(visibleWalkStop());
 }
 
-function visibleWalkMonth() {
+function visibleWalkStop() {
   if (window.scrollY > 0 && document.documentElement.scrollHeight - window.scrollY - innerHeight <= 2) {
-    return walkMonths.length - 1;
+    return walkStops.length - 1;
   }
   const line = viewportMonthLine() + 1;
-  for (let index = walkMonths.length - 1; index > 0; index--) {
-    if (walkMonths[index][1].getBoundingClientRect().top <= line) return index;
+  for (let index = walkStops.length - 1; index > 0; index--) {
+    if (walkStops[index][1].getBoundingClientRect().top <= line) return index;
   }
   return 0;
 }
 
+function scrubberLabel(stop) {
+  return currentView === 'walks' ? stop[0] : monthLabel(stop[0]);
+}
+
 function previewMonth(index) {
-  const availableMonths = scrubberMonths();
-  if (!availableMonths[index]) return;
-  monthPreview.textContent = monthLabel(availableMonths[index][0]);
-  const fraction = index / Math.max(1, availableMonths.length - 1);
+  const stops = scrubberStops();
+  if (!stops[index]) return;
+  monthPreview.textContent = scrubberLabel(stops[index]);
+  const fraction = index / Math.max(1, stops.length - 1);
   monthPreview.style.setProperty('--month-position', fraction * 100 + '%');
 }
 
 function setCurrentMonth(index) {
-  if (!scrubberMonths()[index]) return;
+  const stop = scrubberStops()[index];
+  if (!stop) return;
   if (currentView !== 'walks') select.selectedIndex = index;
   monthRange.value = index;
-  monthRange.setAttribute('aria-valuetext', monthLabel(scrubberMonths()[index][0]));
+  monthRange.setAttribute('aria-valuetext', scrubberLabel(stop));
   previewMonth(index);
 }
 
@@ -364,9 +372,9 @@ function revealMonthPreview() {
 }
 
 function jumpToMonth(index) {
-  if (!scrubberMonths()[index]) return;
+  if (!scrubberStops()[index]) return;
   if (currentView !== 'walks' && !monthSections.has(index)) startAt(index);
-  const section = currentView === 'walks' ? walkMonths[index][1] : monthSections.get(index);
+  const section = currentView === 'walks' ? walkStops[index][1] : monthSections.get(index);
   window.scrollBy(0, section.getBoundingClientRect().top - viewportMonthLine());
   setCurrentMonth(index);
 }
@@ -375,7 +383,7 @@ function previewScrolledMonth() {
   scrollingFrame = 0;
   if (monthScrubber.hidden || scrubbing) return;
   if (currentView === 'walks') {
-    setCurrentMonth(visibleWalkMonth());
+    setCurrentMonth(visibleWalkStop());
     revealMonthPreview();
     return;
   }
@@ -1145,8 +1153,8 @@ window.addEventListener('scroll', () => {
 }, { passive: true });
 monthRange.addEventListener('input', () => {
   const index = Number(monthRange.value);
-  const month = scrubberMonths()[index];
-  if (month) monthRange.setAttribute('aria-valuetext', monthLabel(month[0]));
+  const stop = scrubberStops()[index];
+  if (stop) monthRange.setAttribute('aria-valuetext', scrubberLabel(stop));
   previewMonth(index);
 });
 monthRange.addEventListener('change', () => jumpToMonth(Number(monthRange.value)));
@@ -1167,7 +1175,7 @@ monthRange.addEventListener('pointermove', event => {
   if (scrubbing || event.pointerType !== 'mouse') return;
   const track = monthRange.getBoundingClientRect();
   const fraction = Math.max(0, Math.min(1, (event.clientY - track.top) / track.height));
-  previewMonth(Math.round(fraction * (scrubberMonths().length - 1)));
+  previewMonth(Math.round(fraction * (scrubberStops().length - 1)));
 });
 monthRange.addEventListener('pointerleave', () => previewMonth(Number(monthRange.value)));
 byId('photo-folders-button').addEventListener('click', () => {
