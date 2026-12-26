@@ -1,11 +1,16 @@
-export function attachMovementHistory(open, get, formatDay) {
-  const dialog = document.getElementById('movement-history');
+export function attachMovementHistory(get) {
+  const panel = document.getElementById('movement-history');
   const date = document.getElementById('movement-date');
   const places = document.getElementById('movement-places');
   const fit = document.getElementById('movement-fit');
+  const pan = document.getElementById('movement-pan');
   const status = document.getElementById('movement-status');
   const mapElement = document.getElementById('movement-map');
   const activities = document.getElementById('movement-activities');
+  const dateFormat = new Intl.DateTimeFormat(undefined, {
+    weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC',
+  });
+  const touch = matchMedia('(pointer: coarse)');
   let map, layers, bounds;
   let generation = 0;
 
@@ -18,10 +23,19 @@ export function attachMovementHistory(open, get, formatDay) {
     if (map && target?.isValid()) map.fitBounds(target, { padding: [20, 20], maxZoom: 17 });
   }
 
+  function setPan(enabled) {
+    pan.setAttribute('aria-pressed', String(enabled));
+    pan.textContent = enabled ? 'Done moving map' : 'Pan and zoom map';
+    if (!map) return;
+    map.dragging[enabled ? 'enable' : 'disable']();
+    map.touchZoom[enabled ? 'enable' : 'disable']();
+  }
+
   function draw(parts, recenter) {
     activities.replaceChildren();
     mapElement.hidden = parts.length === 0;
     fit.disabled = mapElement.hidden;
+    pan.hidden = !touch.matches || mapElement.hidden;
     if (!parts.length) {
       layers?.clearLayers();
       showStatus('No activities recorded for this date.');
@@ -35,6 +49,7 @@ export function attachMovementHistory(open, get, formatDay) {
         maxZoom: 19,
       }).addTo(map);
       layers = L.layerGroup().addTo(map);
+      if (touch.matches) setPan(false);
       recenter = true;
     }
     map.invalidateSize({ pan: false });
@@ -66,7 +81,7 @@ export function attachMovementHistory(open, get, formatDay) {
   }
 
   async function loadDay(recenter = true) {
-    if (!dialog.open || !date.value) return;
+    if (panel.hidden || !date.value) return;
     const request = ++generation;
     if (recenter) {
       activities.replaceChildren();
@@ -76,24 +91,21 @@ export function attachMovementHistory(open, get, formatDay) {
     }
     try {
       const { parts } = await get('/api/movement/' + encodeURIComponent(date.value));
-      if (request === generation && dialog.open) draw(parts, recenter);
+      if (request === generation && !panel.hidden) draw(parts, recenter);
     } catch (error) {
-      if (request === generation && dialog.open) showStatus(error.message);
+      if (request === generation && !panel.hidden) showStatus(error.message);
     }
   }
 
-  open.onclick = async () => {
-    if (dialog.open) return;
+  async function loadDates() {
     const request = ++generation;
     const previous = date.value;
     date.disabled = true;
-    date.replaceChildren();
     showStatus('Loading recorded dates…');
-    dialog.showModal();
     try {
       const { dates } = await get('/api/movement');
-      if (!dialog.open || request !== generation) return;
-      date.replaceChildren(...dates.map(day => new Option(formatDay(day), day)));
+      if (panel.hidden || request !== generation) return;
+      date.replaceChildren(...dates.map(day => new Option(dateFormat.format(new Date(day)), day)));
       if (!dates.length) {
         showStatus('No locations recorded yet.');
         return;
@@ -102,21 +114,31 @@ export function attachMovementHistory(open, get, formatDay) {
       date.disabled = false;
       await loadDay();
     } catch (error) {
-      if (dialog.open && request === generation) showStatus(error.message);
+      if (!panel.hidden && request === generation) showStatus(error.message);
     }
-  };
-  date.onchange = () => loadDay();
-  places.onclick = () => AndroidTimeline.movementPlaces();
-  fit.onclick = () => frame(bounds);
-  dialog.addEventListener('close', () => {
-    if (dialog.open) return;
+  }
+
+  function setVisible(visible) {
+    if (visible === !panel.hidden) return;
+    panel.hidden = !visible;
+    if (visible) {
+      loadDates();
+      return;
+    }
     generation++;
     map?.remove();
     map = layers = bounds = undefined;
     activities.replaceChildren();
     mapElement.hidden = true;
     fit.disabled = true;
-  });
+    pan.hidden = true;
+  }
+
+  date.onchange = () => loadDay();
+  places.onclick = () => AndroidTimeline.movementPlaces();
+  fit.onclick = () => frame(bounds);
+  pan.onclick = () => setPan(pan.getAttribute('aria-pressed') === 'false');
   window.refreshMovementHistory = () => loadDay(false);
   window.focusMovementPart = points => frame(L.latLngBounds(points));
+  return { setVisible };
 }

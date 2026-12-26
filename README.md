@@ -9,7 +9,7 @@ Life Timeline brings the desktop [Life Timeline with Calendar](https://github.co
 - **Timeline** groups photos, videos, journal entries and walks by date. Expand a day’s sections to see additional media, read full entries or open its walk map. Sort by date, jump to a month or drag the month scrollbar while it is visible.
 - **Photos** shows the media library. Swipe between photos and videos from the same day. **Original** saves a copy of the source file. Videos play in the device’s native player.
 - **Journal** shows full entries alongside thumbnails from the same day.
-- **Walks** shows a map for each day, plus any undated walks. Enable or stop tracking, merge recordings, and manage automatic calendar exports from the Walks tab. Walks recorded on the phone appear in Timeline and are copied to the desktop by the existing USB sync. Open **Daily location history** to see periods of walking, driving, cycling and stops. While enabled, the foreground service requests locations every 12 seconds during movement and every 45 seconds when idle. Android may delay or omit fixes. This can increase battery use. Daily CSV files in app-private storage retain timestamp, local time, estimated activity, coordinates in hundred-thousandths of a degree and accuracy in meters until app data is cleared. They are excluded from walk sync and calendar exports. Stop tracking from Walks or the notification.
+- **Walks** opens on **Daily activity** with a map and the recorded periods of walking, driving, cycling, and stopping. Choose a date to browse history or open **Saved walks** for route maps and recordings, including undated walks. Tracking, merges, and automatic calendar exports are available from either view. Walks recorded on the phone appear in Timeline and are copied to the desktop by the existing USB sync. While enabled, the foreground service requests locations every 12 seconds during movement and every 45 seconds when idle. Android may delay or omit fixes. This can increase battery use. Daily CSV files in app-private storage retain timestamp, local time, estimated activity, coordinates in hundred-thousandths of a degree and accuracy in meters until app data is cleared. They are excluded from walk sync and calendar exports. Stop tracking from Walks or the notification.
 
 A walk needs three minutes of movement, 200 meters of travel and a point at least 100 meters from the start. One-way walks count. Stops away from the start can stay open for two hours if walking resumes nearby (75 meters for long stops). Completed loops close after two minutes. Transport ends an outing and blocks automatic merges. Android activity events take priority for driving and cycling. Speed alone can also suggest driving at 8 m/s or more, so fast bikes and trains can be mislabeled. The app uses how you arrived and where you resumed walking, without looking up venue names. Existing recordings are grouped on read, preserving originals and manual merges.
 
@@ -45,7 +45,7 @@ For the locally signed update APK, use `./package-release.sh` with Android SDK B
 
 ## Daily movement and places
 
-Open **Walks → Daily location history** and choose a day.
+Open **Walks → Daily activity** and choose a day.
 Green shows walks, blue driving, orange cycling, purple visits and gray minor or uncertain movement.
 Tap an activity to zoom, change its label for that interval, or save its location.
 A saved place uses the center of the stop or the last point of a movement.

@@ -162,6 +162,11 @@ document.addEventListener('visibilitychange', updatePhotoStreak);
 const walkTracking = byId('walk-tracking');
 const walkTrackingStatus = byId('walk-tracking-status');
 const walkTrackingToggle = byId('toggle-walk-tracking');
+const walkViews = byId('walk-views');
+const walkViewButtons = [...walkViews.querySelectorAll('button')];
+const movementHistory = attachMovementHistory(get);
+let walkView = 'activity';
+const showingDailyActivity = () => currentView === 'walks' && walkView === 'activity';
 window.updateWalkTracking = () => {
   const { enabled, busy, status } = JSON.parse(AndroidTimeline.walkTracking());
   if (walkTrackingStatus.textContent !== status) walkTrackingStatus.textContent = status;
@@ -171,19 +176,38 @@ window.updateWalkTracking = () => {
 walkTrackingToggle.onclick = () => AndroidTimeline.toggleWalkTracking();
 byId('walk-merge').onclick = () => AndroidTimeline.mergeWalks();
 byId('walk-calendar-options').onclick = () => AndroidTimeline.walkCalendarOptions();
-attachMovementHistory(byId('walk-daily-history'), get, formatDay);
+for (const button of walkViewButtons) {
+  button.onclick = () => {
+    if (walkView === button.dataset.walkView) return;
+    walkView = button.dataset.walkView;
+    updateWalkView();
+    if (library) renderView();
+  };
+}
 window.openWalks = () => {
   if (detail.open) detail.close();
   selectTimelineView('walks');
 };
 
-function renderView(preferredMonth) {
+function updateWalkView(isCalendar = location.hash === '#calendar') {
   walkTracking.hidden = currentView !== 'walks';
-  if (!walkTracking.hidden) window.updateWalkTracking();
+  walkViews.hidden = walkTracking.hidden;
+  const daily = showingDailyActivity();
+  timeline.hidden = daily;
+  byId('counts').hidden = daily;
+  for (const button of walkViewButtons) {
+    button.setAttribute('aria-pressed', String(button.dataset.walkView === walkView));
+  }
+  if (!isCalendar && !walkTracking.hidden) window.updateWalkTracking();
+  movementHistory.setVisible(!isCalendar && daily);
+}
+
+function renderView(preferredMonth) {
   photoStreak.hidden = currentView !== 'timeline' || !photoStreak.textContent;
   updatePhotoStreak();
   const visible = library.days.map(day => ({ ...day, photos: visiblePhotoCount(day) }));
-  const view = viewDays(visible);
+  const daily = showingDailyActivity();
+  const view = daily ? [] : viewDays(visible);
   const days = oldestFirst() ? view.reverse() : view;
   const grouped = new Map();
   for (const day of days) {
@@ -211,7 +235,7 @@ function renderView(preferredMonth) {
     number.toLocaleString() + ' ' + (number === 1 ? one : plural)
   ).join(' · ');
   const messages = [...library.warnings];
-  if (currentView === 'walks' && !library.routes) messages.push('Enable daily location tracking to start recording, or import recordings through Library sources.');
+  if (currentView === 'walks' && !daily && !library.routes) messages.push('Enable daily location tracking to start recording, or import recordings through Library sources.');
   if (currentView === 'journal' && !days.length) messages.push('Import a journal in Library sources or sync it from the desktop over USB.');
   if (!days.length && (currentView === 'timeline' || currentView === 'photos')) messages.push('No entries in this view.');
   byId('status').textContent = messages.join('\n');
@@ -225,7 +249,7 @@ function startAt(index) {
   inlineWalkMaps.clear();
   monthSections.clear();
   timeline.replaceChildren();
-  if (currentView === 'walks' && library.undated.length) {
+  if (currentView === 'walks' && !showingDailyActivity() && library.undated.length) {
     const section = element('section', '', 'month');
     section.append(element('h2', 'Undated walks'));
     for (const route of library.undated) {
@@ -1026,6 +1050,7 @@ function updatePanel() {
     if (active) control.setAttribute('aria-current', 'page');
     else control.removeAttribute('aria-current');
   }
+  updateWalkView(isCalendar);
   if (timelinePanel.hidden === isCalendar) return;
   if (isCalendar) timelineScroll = window.scrollY;
   timelinePanel.hidden = isCalendar;
