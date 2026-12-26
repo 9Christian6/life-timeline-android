@@ -39,6 +39,27 @@ directions.addEventListener('click', () => {
 const settings = $('#settings')
 const preferencesForm = $('#preferences-form')
 const settingsMessage = $('#settings-message')
+const navigationApp = $('#event-navigation-app')
+
+function renderNavigationApps() {
+  const { selected, apps } = JSON.parse(AndroidTimeline.navigationSettings())
+  navigationApp.replaceChildren(...apps.map(({ id, label }) => new Option(label, id)))
+  if (!apps.some(({ id }) => id === selected)) {
+    const unavailable = new Option('Previously selected app (unavailable)', selected)
+    unavailable.disabled = true
+    navigationApp.append(unavailable)
+  }
+  navigationApp.value = selected
+}
+
+navigationApp.addEventListener('change', () => {
+  if (AndroidTimeline.setNavigationApp(navigationApp.value)) {
+    settingsMessage.textContent = ''
+  } else {
+    renderNavigationApps()
+    settingsMessage.textContent = 'That navigation app is no longer available.'
+  }
+})
 const legacyCredentialsKey = 'calendarCredentials'
 function calendarAccount() {
   const saved = JSON.parse(AndroidTimeline.savedCalendarAccount())
@@ -929,6 +950,7 @@ $('#open-settings').addEventListener('click', () => {
   $('#caldav-url').value = auth ? historyAccount() : ''
   settingsMessage.textContent = ''
   renderSettingsCalendars()
+  renderNavigationApps()
   settings.showModal()
 })
 $('#close-settings').addEventListener('click', () => settings.close())

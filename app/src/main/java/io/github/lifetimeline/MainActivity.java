@@ -60,6 +60,7 @@ public final class MainActivity extends Activity {
             "dk.tacit.android.foldersync.lite", "dk.tacit.android.foldersync.full"
     };
     private final CalendarConnection calendarConnection = new CalendarConnection();
+    private final EventNavigation eventNavigation = new EventNavigation(this);
     private CalendarAccountStore calendarAccounts;
     private CalendarUsbSetup calendarUsbSetup;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -322,24 +323,16 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> chooseDownload(new Download(name, "text/calendar", null, null, data)));
         }
 
+        @JavascriptInterface public String navigationSettings() {
+            return eventNavigation.settings().toString();
+        }
+
+        @JavascriptInterface public boolean setNavigationApp(String id) {
+            return eventNavigation.select(id);
+        }
+
         @JavascriptInterface public void openEventDirections(String location) {
-            if (location == null || location.isBlank()) return;
-            Uri directions = Uri.parse("https://www.google.com/maps/dir/").buildUpon()
-                    .appendQueryParameter("api", "1")
-                    .appendQueryParameter("destination", location.strip())
-                    .appendQueryParameter("dir_action", "navigate")
-                    .build();
-            if (directions.toString().length() > 2048) {
-                toast("Use a shorter location for directions.");
-                return;
-            }
-            runOnUiThread(() -> {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, directions));
-                } catch (ActivityNotFoundException ignored) {
-                    toast("No app is available to open directions.");
-                }
-            });
+            runOnUiThread(() -> eventNavigation.open(location));
         }
 
         @JavascriptInterface public void syncPhotos() {
