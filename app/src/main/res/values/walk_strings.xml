@@ -3,12 +3,12 @@
     <string name="walks">Walks</string>
     <string name="saved_walks">Saved walks</string>
     <string name="load_error">This walk could not be loaded.</string>
-    <string name="starting">Starting walk detection…</string>
-    <string name="stop_detection">Stop detection</string>
-    <string name="enable_detection">Enable walk detection</string>
+    <string name="starting">Starting daily location tracking…</string>
+    <string name="stop_detection">Stop tracking</string>
+    <string name="enable_detection">Enable daily location tracking</string>
     <string name="no_browser">No browser available</string>
-    <string name="enable_location">Turn on Android location to detect walks</string>
-    <string name="start_error">Could not start walk detection</string>
+    <string name="enable_location">Turn on Android location to record daily locations</string>
+    <string name="start_error">Could not start daily location tracking</string>
     <string name="precise_location">Allow precise location in Android app settings to record walks.</string>
     <string name="loading_walks">Loading saved walks…</string>
     <string name="loading_walk">Loading walk…</string>
@@ -27,7 +27,7 @@
     <string name="stat_estimate">≈%1$s</string>
     <string name="estimated_walk_stats_note">Duration and average speed use estimated timing for older recordings.</string>
     <string name="stat_unavailable">Unavailable</string>
-    <string name="precise_location_needed">Allow precise location to start walk detection</string>
+    <string name="precise_location_needed">Allow precise location to start daily location tracking</string>
     <string name="walk_date_range">%1$s – %2$s</string>
     <string name="merge_walks">Merge walks</string>
     <string name="merge_action">Merge</string>

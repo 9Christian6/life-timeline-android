@@ -164,7 +164,7 @@ const walkTrackingToggle = byId('toggle-walk-tracking');
 window.updateWalkTracking = () => {
   const { enabled, status } = JSON.parse(AndroidTimeline.walkTracking());
   if (walkTrackingStatus.textContent !== status) walkTrackingStatus.textContent = status;
-  walkTrackingToggle.textContent = enabled ? 'Stop walk detection' : 'Enable walk detection';
+  walkTrackingToggle.textContent = enabled ? 'Stop daily location tracking' : 'Enable daily location tracking';
 };
 walkTrackingToggle.onclick = () => AndroidTimeline.toggleWalkTracking();
 byId('walk-tracking-settings').onclick = () => AndroidTimeline.walkTrackingSettings();
@@ -207,7 +207,7 @@ function renderView(preferredMonth) {
     number.toLocaleString() + ' ' + (number === 1 ? one : plural)
   ).join(' · ');
   const messages = [...library.warnings];
-  if (currentView === 'walks' && !library.routes) messages.push('Enable walk detection to start recording, or import recordings through Library sources.');
+  if (currentView === 'walks' && !library.routes) messages.push('Enable daily location tracking to start recording, or import recordings through Library sources.');
   if (currentView === 'journal' && !days.length) messages.push('Import a journal in Library sources or sync it from the desktop over USB.');
   if (!days.length && (currentView === 'timeline' || currentView === 'photos')) messages.push('No entries in this view.');
   byId('status').textContent = messages.join('\n');

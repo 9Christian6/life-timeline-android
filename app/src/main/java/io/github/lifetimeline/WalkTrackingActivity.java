@@ -98,6 +98,11 @@ public final class WalkTrackingActivity extends Activity {
         });
         controls.addView(toggle);
 
+        Button days = new Button(this);
+        days.setText("Daily location history");
+        days.setOnClickListener(view -> showDays());
+        controls.addView(days);
+
         Button calendar = new Button(this);
         calendar.setText(R.string.automatic_calendar_events);
         calendar.setOnClickListener(view -> showCalendarOptions());
@@ -180,6 +185,27 @@ public final class WalkTrackingActivity extends Activity {
     @Override protected void onDestroy() {
         disk.shutdownNow();
         super.onDestroy();
+    }
+
+    private void showDays() {
+        DayLog log = new DayLog(getFilesDir());
+        String[] dates = log.dates();
+        if (dates.length == 0) {
+            Toast.makeText(this, "No locations recorded yet", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Daily location history")
+                .setItems(dates, (dialog, index) -> disk.execute(() -> {
+                    String result;
+                    try { result = log.summary(dates[index]); }
+                    catch (java.io.IOException error) { result = "Could not read location history"; }
+                    String summary = result;
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) new AlertDialog.Builder(this)
+                                .setTitle(dates[index]).setMessage(summary)
+                                .setPositiveButton(android.R.string.ok, null).show();
+                    });
+                })).show();
     }
 
     private void refresh() {
