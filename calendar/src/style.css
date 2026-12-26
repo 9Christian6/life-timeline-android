@@ -82,8 +82,9 @@ body {
 #calendars input { flex: 0 0 auto; margin: 0; }
 #calendar-status { grid-area: status; }
 #retry-calendar { margin-bottom: 8px; }
-#status { margin: 0 0 8px; overflow-wrap: anywhere; font-size: .88rem; }
+#status, #offline-status { margin: 0 0 8px; overflow-wrap: anywhere; font-size: .88rem; }
 #status:empty { margin: 0; }
+#offline-event-description { white-space: pre-wrap; overflow-wrap: anywhere; }
 #calendar { grid-area: events; min-height: 0; height: 100%; }
 #calendar:focus-visible { outline-offset: -2px; }
 #calendar .fc-view-harness, #month-preview .fc-view-harness { touch-action: pan-y pinch-zoom; }
@@ -245,6 +246,7 @@ button.delete-confirm:enabled:hover { background: var(--danger); border-color: v
 #calendar .fc-timeGridWeek-view .fc-timegrid-slot { height: calc(30px * var(--week-slot-scale, 1)); }
 #calendar.week-zoom-compact .fc-timeGridWeek-view .fc-timegrid-slot:empty::before { content: none; }
 #calendar.week-zoom-compact .fc-timeGridWeek-view .fc-timegrid-slot-label-frame { height: 0; line-height: 1; }
+#calendar.week-zoom-sparse .fc-timeGridWeek-view .fc-timegrid-slots tr:nth-child(4n+3) .fc-timegrid-slot-label-cushion { visibility: hidden; }
 #calendar .fc-timeGridWeek-view .fc-scroller:has(.fc-timegrid-body) { touch-action: pan-y; }
 #calendar .fc-timegrid-slot-minor { border-top: 0; }
 #calendar .fc-timegrid-slot-label { border: 0; color: var(--theme-muted); font-size: .75rem; }

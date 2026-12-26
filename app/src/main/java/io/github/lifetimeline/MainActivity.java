@@ -150,7 +150,7 @@ public final class MainActivity extends Activity {
         });
         setContentView(web);
         refresh();
-        web.loadUrl(OPEN_WALKS.equals(getIntent().getAction()) ? HOME + "?view=walks" : HOME);
+        web.loadUrl(OPEN_WALKS.equals(getIntent().getAction()) ? HOME + "?view=walks" : HOME + "#calendar");
     }
 
     @Override protected void onNewIntent(Intent intent) {

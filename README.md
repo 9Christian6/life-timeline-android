@@ -27,6 +27,8 @@ The first time you connect Calendar, open the **Calendar menu**, tap **Sign in**
 
 The Calendar tab opens in Week view on phones. It supports the desktop calendar’s day, week and month views, search, shared CalDAV calendars, event and recurrence editing, local undo and redo, iCalendar exports and OneCalendar colors. On phones, swipe left or right across the grid to move one day, week, or month in the current view. Swipe in the month picker to browse months. Tap the date in the toolbar to open the picker, or tap a date number in Month view or a day heading in Week view to open that day. The **Calendar menu** contains the view switcher, search, history controls, and settings. Hold and drag a timed event to move it in half-hour increments, then release to place it at the previewed time. Tap an empty time slot to create a one-hour event, or tap an empty date in Month view to create an all-day event. You can also use **＋** or press and hold a time or date. The desktop timer uses the connected server’s timer endpoint.
 
+Open Calendar while connected to RustiCal to save a copy of your calendars on the phone. You can browse and search the saved events offline, including recurring events. The Calendar tab shows when the copy was last synced. Reconnect to make changes. Signing out removes the offline copy.
+
 ## Build
 
 Open the project in Android Studio with a full JDK 17 or newer and Android SDK 34. Run `./gradlew :app:assembleDebug` to build the APK.

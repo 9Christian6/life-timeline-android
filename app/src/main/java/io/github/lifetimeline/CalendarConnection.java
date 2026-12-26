@@ -65,7 +65,8 @@ final class CalendarConnection {
                     ? null : RequestBody.create(data, contentType);
             client.newCall(request.method(method, payload).build()).enqueue(new Callback() {
                 @Override public void onFailure(Call call, IOException exception) {
-                    complete.accept(error("Could not reach RustiCal. Check the HTTPS address and connection."));
+                    complete.accept(TimelineLibrary.object("unavailable", !call.isCanceled(),
+                            "error", "Could not reach RustiCal. Check the HTTPS address and connection."));
                 }
 
                 @Override public void onResponse(Call call, Response response) {
@@ -79,7 +80,8 @@ final class CalendarConnection {
                         complete.accept(TimelineLibrary.object("status", response.code(), "headers", headers,
                                 "body", source == null ? "" : source.readUtf8()));
                     } catch (IOException exception) {
-                        complete.accept(error("Could not read the calendar response."));
+                        complete.accept(TimelineLibrary.object("unavailable", !call.isCanceled(),
+                                "error", "Could not read the calendar response."));
                     }
                 }
             });

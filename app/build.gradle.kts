@@ -18,8 +18,8 @@ android {
         applicationId = "io.github.lifetimeline"
         minSdk = 31
         targetSdk = 34
-        versionCode = 38
-        versionName = "1.8.5"
+        versionCode = 39
+        versionName = "1.8.6"
     }
 
     compileOptions {
