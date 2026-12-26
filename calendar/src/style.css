@@ -82,7 +82,7 @@ body {
 #calendars input { flex: 0 0 auto; margin: 0; }
 #calendar-status { grid-area: status; }
 #retry-calendar { margin-bottom: 8px; }
-#status, #offline-status { margin: 0 0 8px; overflow-wrap: anywhere; font-size: .88rem; }
+#status, #offline-status, #pending-events-status { margin: 0 0 8px; overflow-wrap: anywhere; font-size: .88rem; }
 #status:empty { margin: 0; }
 #offline-event-description { white-space: pre-wrap; overflow-wrap: anywhere; }
 #calendar { grid-area: events; min-height: 0; height: 100%; }

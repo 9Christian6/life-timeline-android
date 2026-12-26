@@ -1066,6 +1066,13 @@ function focusCalendar() {
 }
 
 calendarFrame.addEventListener('load', focusCalendar);
+window.timelineNetworkAvailable = () => {
+  if (calendarFrame.hasAttribute('src')) {
+    calendarFrame.contentWindow?.dispatchEvent(new Event('calendar-network-restored'));
+  } else if (JSON.parse(AndroidTimeline.savedCalendarAccount())) {
+    calendarFrame.src = '/calendar/';
+  }
+};
 function dismissCalendarPanel() {
   if (calendarPanel.hidden) return false;
   return calendarFrame.contentDocument?.dispatchEvent(new Event('calendar-dismiss-panel', { cancelable: true })) === false;
@@ -1378,4 +1385,5 @@ async function start() {
   }
 }
 updatePanel();
+if (!calendarFrame.hasAttribute('src')) window.timelineNetworkAvailable();
 start();

@@ -7,6 +7,8 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.database.ContentObserver;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -101,6 +103,15 @@ public final class MainActivity extends Activity {
         }
     };
     private Download pendingDownload;
+    private ConnectivityManager connectivity;
+    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) {
+            LifeTimelineSync.requestOnReconnect(MainActivity.this);
+            runOnUiThread(() -> {
+                if (!isDestroyed()) web.evaluateJavascript("window.timelineNetworkAvailable?.()", null);
+            });
+        }
+    };
 
     record Download(String name, String mime, Uri uri, TimelineLibrary.Walk walk, byte[] calendar) {}
 
@@ -158,6 +169,8 @@ public final class MainActivity extends Activity {
             }
         });
         setContentView(web);
+        connectivity = getSystemService(ConnectivityManager.class);
+        if (connectivity != null) connectivity.registerDefaultNetworkCallback(networkCallback);
         refresh();
         web.loadUrl(OPEN_WALKS.equals(getIntent().getAction()) ? HOME + "?view=walks" : HOME + "#calendar");
     }
@@ -203,6 +216,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (connectivity != null) connectivity.unregisterNetworkCallback(networkCallback);
         if (observingMedia) getContentResolver().unregisterContentObserver(mediaChanges);
         updates.removeCallbacks(refreshMedia);
         worker.shutdownNow();

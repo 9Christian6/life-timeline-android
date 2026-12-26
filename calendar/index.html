@@ -20,7 +20,7 @@
         </div>
       </div>
     </header>
-    <div id="calendar-status"><p id="status" role="status"></p><p id="offline-status" role="status" hidden></p><button id="retry-calendar" type="button" hidden>Retry connection</button></div>
+    <div id="calendar-status"><p id="status" role="status"></p><p id="offline-status" role="status" hidden></p><p id="pending-events-status" role="status" hidden></p><button id="retry-calendar" type="button" hidden>Retry connection</button></div>
     <section id="month-preview" aria-label="Month preview with the current week highlighted"></section>
     <aside id="calendar-sidebar" aria-label="Calendar controls" hidden>
       <div class="calendar-mobile-options">
@@ -78,6 +78,7 @@
     </div><label>Description<textarea name="description"></textarea></label><p id="editor-error" role="alert"></p><div class="actions"><button type="button" id="cancel-event">Cancel</button><button class="primary">Save</button></div></form></dialog>
   <dialog closedby="any" id="offline-event" aria-labelledby="offline-event-title">
     <h2 id="offline-event-title"></h2>
+    <p id="offline-event-pending" hidden>Saved on this phone. Waiting to sync.</p>
     <p id="offline-event-time"></p>
     <p id="offline-event-location"></p>
     <p id="offline-event-description"></p>

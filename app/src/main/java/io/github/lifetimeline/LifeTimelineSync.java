@@ -48,6 +48,7 @@ final class LifeTimelineSync {
     static final int ORIGINALS = 8402;
     static final int NOW = 8403;
     private static final int CATALOG_NOW = 8404;
+    private static final int ORIGINALS_NOW = 8405;
     private static final int CHUNK = 1024 * 1024;
     private static final long MIRROR_LIMIT = 256L * CHUNK;
     private static final MediaType JSON = MediaType.get("application/json");
@@ -107,15 +108,28 @@ final class LifeTimelineSync {
         }
     }
 
+    static void requestOnReconnect(Context context) {
+        if (!configured(context)) return;
+        requestCatalog(context);
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler != null && scheduler.getPendingJob(ORIGINALS_NOW) == null) {
+            scheduler.schedule(builder(context, ORIGINALS_NOW).setMinimumLatency(1000).build());
+        }
+    }
+
     private static JobInfo.Builder builder(Context context, int id) {
         return new JobInfo.Builder(id, new ComponentName(context, LifeTimelineSyncJob.class))
-                .setRequiredNetworkType(id == ORIGINALS ? JobInfo.NETWORK_TYPE_UNMETERED : JobInfo.NETWORK_TYPE_ANY)
+                .setRequiredNetworkType(isOriginalsJob(id) ? JobInfo.NETWORK_TYPE_UNMETERED : JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(id != NOW);
+    }
+
+    private static boolean isOriginalsJob(int id) {
+        return id == ORIGINALS || id == ORIGINALS_NOW;
     }
 
     private static void cancel(Context context) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (scheduler != null) for (int id : new int[]{CATALOG, ORIGINALS, NOW, CATALOG_NOW}) scheduler.cancel(id);
+        if (scheduler != null) for (int id : new int[]{CATALOG, ORIGINALS, NOW, CATALOG_NOW, ORIGINALS_NOW}) scheduler.cancel(id);
     }
 
     static void show(Activity activity) {
@@ -195,7 +209,7 @@ final class LifeTimelineSync {
     }
 
     static boolean run(Context context, int job, BooleanSupplier stopped) {
-        boolean includeOriginals = job == ORIGINALS || job == NOW;
+        boolean includeOriginals = isOriginalsJob(job) || job == NOW;
         ReentrantLock lock = includeOriginals ? originalsLock : catalogLock;
         if (!lock.tryLock()) return true;
         String statusKey = includeOriginals ? "originals" : "catalog";

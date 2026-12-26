@@ -11,7 +11,7 @@ import { simpleRecurrence } from './recurrence.js'
 import { copyEventCalendar } from './copy-event.js'
 import { attachCalendarSwipe } from './calendar-swipe.js'
 import { enableWeekZoom } from './week-zoom.js'
-import { clearOfflineCalendar, readOfflineCalendar, saveOfflineCalendar } from './offline-calendar.js'
+import { clearOfflineCalendar, readOfflineCalendar, saveOfflineCalendar, readPendingEvents, savePendingEvent, removePendingEvent } from './offline-calendar.js'
 import { applyScopedRecurrence } from './scoped-recurrence.js'
 import { syncedEventColor, oneCalendarColorChanges } from './onecalendar-colors.js'
 import { appendHistory, changeHistory, completeHistory, historyTarget } from './history.js'
@@ -118,6 +118,18 @@ let displayedOfflineSnapshot
 let offlineSyncTimer
 let offlineSyncRevision = 0
 let offlineSyncRunning = false
+let pendingEvents = []
+let pendingSyncError = ''
+let lastConnectionCheck = 0
+let reconnectRequested = false
+const pendingStatus = $('#pending-events-status')
+
+function updatePendingStatus() {
+  pendingStatus.hidden = !pendingEvents.length
+  const count = pendingEvents.length
+  pendingStatus.textContent = pendingSyncError || (count === 1 ? '1 event waiting to sync.' : `${count} events waiting to sync.`)
+}
+
 
 function showOfflineStatus(message = '') {
   offlineStatus.textContent = message
@@ -126,7 +138,7 @@ function showOfflineStatus(message = '') {
 
 function setConnection(next) {
   connection = next
-  $('#new-event').disabled = Boolean(auth) && next !== 'online'
+  $('#new-event').disabled = Boolean(auth) && !collections.length
   updateHistoryButtons()
 }
 
@@ -138,7 +150,7 @@ function useOfflineCalendar() {
   retryConnection.hidden = false
   renderCollections(offlineSnapshot?.calendars ?? [])
   showOfflineStatus(offlineSnapshot
-    ? `Offline · Saved ${lastSyncFormat.format(offlineSnapshot.savedAt)}. Connect to make changes.`
+    ? `Offline · Saved ${lastSyncFormat.format(offlineSnapshot.savedAt)}. New events will sync when connected.`
     : 'Offline · Open Calendar while connected to save events on this phone.')
   refreshCalendars()
 }
@@ -263,7 +275,7 @@ async function request(path, options = {}) {
       throw error
     }
     const responseHeaders = new Headers(result.headers)
-    if (auth && account === historyAccount() && writeMethods.has(method) && method !== 'POST') {
+    if (auth && account === historyAccount() && writeMethods.has(method) && method !== 'POST' && !options.syncing) {
       updateOfflineSnapshot(account, method, url.pathname, options.body, responseHeaders.get('ETag'))
       scheduleOfflineSync()
     }
@@ -299,6 +311,7 @@ function renderCollections(calendars) {
   collections = calendars.map(collection => ({ ...collection, enabled: previous.get(collection.href) ?? collection.enabled }))
   const list = $('#calendars')
   list.replaceChildren()
+  const selectedCalendar = form.elements.calendar.value
   form.elements.calendar.replaceChildren()
   for (const collection of collections) {
     const label = document.createElement('label')
@@ -309,6 +322,8 @@ function renderCollections(calendars) {
     list.append(label)
     form.elements.calendar.add(new Option(collection.name, collection.href))
   }
+  if (collections.some(({ href }) => href === selectedCalendar)) form.elements.calendar.value = selectedCalendar
+  $('#new-event').disabled = Boolean(auth) && !collections.length
   renderSettingsCalendars()
 }
 
@@ -375,6 +390,8 @@ async function syncOfflineCalendar(revision) {
   offlineSyncRunning = true
   if (!offlineSnapshot) showOfflineStatus('Saving your calendar for offline use…')
   try {
+    await syncPendingEvents(account)
+    if (!current()) return
     const calendars = collections.map(collection => ({ ...collection }))
     const records = new Map()
     for (const { href } of calendars) {
@@ -413,6 +430,49 @@ function updateOfflineSnapshot(account, method, path, data, etag) {
   }
 }
 
+async function syncPendingEvents(account) {
+  const current = () => auth && historyAccount() === account && connection === 'online'
+  pendingSyncError = ''
+  for (const draft of pendingEvents) {
+    if (!current()) return
+    try {
+      const response = await uploadNewEvent(draft, true)
+      if (!current()) return
+      await removePendingEvent(account, draft.href)
+      if (!current()) return
+      pendingEvents = pendingEvents.filter(item => item.href !== draft.href)
+      const etag = response.headers.get('ETag')
+      const data = response.recovered ? await response.text() : draft.data
+      if (!current()) return
+      updateOfflineSnapshot(account, 'PUT', new URL(draft.href, auth.server).pathname, data, etag)
+      if (!response.recovered) await recordEventChange(draft.href, null, data, etag)
+      refreshCalendars()
+    } catch (error) {
+      if (!current()) return
+      pendingSyncError = `Some pending events could not sync. ${error.message}`
+      retryConnection.hidden = false
+    }
+  }
+  updatePendingStatus()
+}
+
+async function uploadNewEvent(draft, syncing = false) {
+  try {
+    return await request(draft.href, {
+      method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-None-Match': '*' },
+      body: draft.data, syncing,
+    })
+  } catch (error) {
+    if (error.status !== 412 || !syncing) throw error
+    // A previous attempt may have reached the server before the response was lost.
+    const response = await request(draft.href)
+    const data = await response.text()
+    const event = parseCalendar(data).getFirstSubcomponent('vevent')
+    if (event?.getFirstPropertyValue('uid') !== draft.uid) throw error
+    return { ...response, recovered: true }
+  }
+}
+
 const parsedEvents = new WeakMap()
 function parseEventRecord(record) {
   if (parsedEvents.has(record)) return parsedEvents.get(record)
@@ -438,9 +498,12 @@ async function getEvents(range, search = false) {
 async function calendarEvents(range, search) {
   const events = []
   const online = connection === 'online'
+  const server = auth?.server
   for (const collection of collections.filter(c => c.enabled)) {
     const records = online ? await loadEventRecords(collection.href, range) : offlineSnapshot?.records.get(collection.href) ?? []
-    for (const record of records) {
+    const remotePaths = new Set(records.map(record => new URL(record.href, server).pathname))
+    const drafts = pendingEvents.filter(draft => draft.collection === collection.href && !remotePaths.has(new URL(draft.href, server).pathname))
+    for (const record of [...records, ...drafts]) {
       const { href, etag, data } = record
       try {
         const parsed = parseEventRecord(record)
@@ -448,8 +511,8 @@ async function calendarEvents(range, search) {
         const { master, event, recurring } = parsed
         const add = (start, end, source = master, occurrenceId = null) => {
           const from = start.toJSDate(), to = end.toJSDate()
-          if (!online && range && (from >= range.end || (from < range.start && to <= range.start))) return
-          events.push({ ...eventColor(source, master), title: source.getFirstPropertyValue('summary') ?? event.summary ?? '(No title)', start: from, end: to, allDay: start.isDate, editable: online && !start.isDate, extendedProps: { href, etag, data, recurring, occurrenceId, eventColor: componentColor(source, master), collection: collection.href, location: source.getFirstPropertyValue('location') ?? event.location ?? '', description: source.getFirstPropertyValue('description') ?? event.description ?? '' } })
+          if ((!online || record.pending) && range && (from >= range.end || (from < range.start && to <= range.start))) return
+          events.push({ ...eventColor(source, master), title: source.getFirstPropertyValue('summary') ?? event.summary ?? '(No title)', start: from, end: to, allDay: start.isDate, editable: online && !record.pending && !start.isDate, extendedProps: { pending: record.pending, href, etag, data, recurring, occurrenceId, eventColor: componentColor(source, master), collection: collection.href, location: source.getFirstPropertyValue('location') ?? event.location ?? '', description: source.getFirstPropertyValue('description') ?? event.description ?? '' } })
         }
         if (recurring && !search) {
           const iterator = event.iterator()
@@ -589,7 +652,6 @@ const monthSwipe = attachCalendarSwipe($('#month-preview'), {
 })
 
 function openNewCalendarEvent(start, end, allDay) {
-  if (auth && connection !== 'online') return
   if (calendarSwipe.isPaging() || document.querySelector('dialog:modal')) return
   // Let the pointer sequence finish before the editor starts handling outside clicks.
   requestAnimationFrame(() => {
@@ -643,7 +705,7 @@ const calendar = new Calendar($('#calendar'), {
   events: (range, success, failure) => calendarSwipeEvents.load(range).then(success).catch(error => { status.textContent = error.message; failure(error) }),
   eventClick: info => {
     if (calendarSwipe.isPaging() || document.querySelector('dialog:modal')) return
-    if (connection !== 'online') return showOfflineEvent(info.event)
+    if (connection !== 'online' || info.event.extendedProps.pending) return showOfflineEvent(info.event)
     if (info.event.extendedProps.recurring) chooseRecurrenceScope(info.event)
     else openEditor(info.event)
   }
@@ -738,14 +800,16 @@ document.addEventListener('calendar-tab-entered', () => {
   if (auth && !auth.token && !document.querySelector('dialog:modal')) restoreCalendar()
 })
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && auth && !auth.token && parent.location.hash === '#calendar'
-      && !document.querySelector('dialog:modal')) restoreCalendar()
+  if (!document.hidden && auth) restoreCalendar()
 })
 window.addEventListener('offline', () => { if (auth && !auth.token) useOfflineCalendar() })
-window.addEventListener('online', restoreCalendar)
+window.addEventListener('online', reconnectCalendar)
+window.addEventListener('calendar-network-restored', reconnectCalendar)
+function reconnectCalendar() { restoreCalendar(true) }
 setInterval(() => {
-  if (!document.hidden && parent.location.hash === '#calendar' && auth && !auth.token) restoreCalendar()
-}, offlineRefreshInterval)
+  const interval = connection === 'online' ? offlineRefreshInterval : 30_000
+  if (!document.hidden && auth && Date.now() - lastConnectionCheck >= interval) restoreCalendar()
+}, 30_000)
 function dismissPanel(escape = false) {
   const modal = document.activeElement?.closest('dialog:modal')
     ?? [...document.querySelectorAll('dialog:modal')].at(-1)
@@ -1359,10 +1423,11 @@ function openEditor(event, date = new Date(), selectedEnd = null, selectedAllDay
     login.showModal()
     return
   }
-  if (connection !== 'online') {
-    if (event) showOfflineEvent(event)
+  if (event && (connection !== 'online' || event.extendedProps.pending)) {
+    showOfflineEvent(event)
     return
   }
+  if (!collections.length) return
   copyDraft = copying ? { data: event.extendedProps.data, uid: newId() } : null
   selectedEvent = event
   if (!event?.extendedProps.recurring) pendingScope = null
@@ -1528,11 +1593,32 @@ form.addEventListener('submit', async event => {
         item.addPropertyWithValue('rrule', new ICAL.Recur(rule))
       }
     }
-    const href = selectedEvent?.extendedProps.href || `${form.elements.calendar.value.replace(/\/?$/, '/')}${newId()}.ics`
-    const condition = selectedEvent ? { 'If-Match': selectedEvent.extendedProps.etag } : { 'If-None-Match': '*' }
     const data = doc.toString()
-    const response = await request(href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', ...condition }, body: data })
-    const message = await recordEventChange(href, selectedEvent?.extendedProps.data ?? null, data, response.headers.get('ETag'))
+    if (!selectedEvent) {
+      const collection = form.elements.calendar.value
+      const href = `${collection.replace(/\/?$/, '/')}${newId()}.ics`
+      const draft = { account: historyAccount(), collection, href, data, uid: item.getFirstPropertyValue('uid'), pending: true }
+      if (connection === 'online') {
+        try {
+          const response = await uploadNewEvent(draft)
+          const message = await recordEventChange(href, null, data, response.headers.get('ETag'))
+          editor.close(); refreshCalendars(); status.textContent = message
+          return
+        } catch (error) {
+          if (!error.unavailable) throw error
+        }
+      }
+      await savePendingEvent(draft)
+      pendingEvents = [...pendingEvents, draft]
+      updatePendingStatus()
+      editor.close()
+      refreshCalendars()
+      if (connection === 'online') scheduleOfflineSync()
+      return
+    }
+    const { href, etag, data: before } = selectedEvent.extendedProps
+    const response = await request(href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-Match': etag }, body: data })
+    const message = await recordEventChange(href, before, data, response.headers.get('ETag'))
     editor.close(); refreshCalendars(); status.textContent = message
   } catch (error) { $('#editor-error').textContent = `${error.message}. Refresh and try again.` }
   finally { historyBusy = false; updateHistoryButtons() }
@@ -1582,6 +1668,7 @@ function rememberSignIn() {
 function showOfflineEvent(event) {
   const { location, description } = event.extendedProps
   $('#offline-event-title').textContent = event.title
+  $('#offline-event-pending').hidden = !event.extendedProps.pending
   const end = event.allDay && event.end ? addCalendarDays(event.end, -1) : event.end
   const format = date => event.allDay ? displayDateTime(date).slice(0, 10) : displayDateTime(date)
   const dates = [format(event.start)]
@@ -1594,26 +1681,48 @@ function showOfflineEvent(event) {
   $('#offline-event').showModal()
 }
 
-function accountConnected() {
+async function accountConnected(forceSync = false) {
+  const account = historyAccount()
+  if (loadedOfflineAccount !== account) await loadLocalCalendar(account)
+  if (!auth || account !== historyAccount()) return
+  const reconnected = connection !== 'online'
+
   status.textContent = rememberSignIn() || (collections.length ? '' : 'No calendars found. Create one in Calendar settings.')
   setConnection('online')
   retryConnection.hidden = true
   showOfflineStatus()
   updateAccountActions()
   refreshCalendars()
-  if (!offlineSyncRunning && (!offlineSnapshot || Date.now() - offlineSnapshot.savedAt >= offlineRefreshInterval)) {
+  if (reconnected || forceSync || pendingEvents.length || !offlineSnapshot || Date.now() - offlineSnapshot.savedAt >= offlineRefreshInterval) {
     scheduleOfflineSync()
   }
 }
 
-async function restoreCalendar() {
-  if (!auth || retryConnection.disabled) return
+async function loadLocalCalendar(account) {
+  const [snapshot, drafts] = await Promise.all([
+    readOfflineCalendar(account).catch(() => undefined),
+    readPendingEvents(account).catch(() => []),
+  ])
+  if (!auth || account !== historyAccount()) return
+  loadedOfflineAccount = account
+  offlineSnapshot = snapshot
+  pendingEvents = drafts
+  pendingSyncError = ''
+  updatePendingStatus()
+}
+
+async function restoreCalendar(forceSync = false) {
+  if (!auth) return
+  if (retryConnection.disabled) {
+    reconnectRequested ||= forceSync === true
+    return
+  }
   retryConnection.disabled = true
+  lastConnectionCheck = Date.now()
   try {
     const account = historyAccount()
     if (loadedOfflineAccount !== account) {
-      loadedOfflineAccount = account
-      offlineSnapshot = await readOfflineCalendar(account).catch(() => undefined)
+      await loadLocalCalendar(account)
       if (!auth || account !== historyAccount()) return
       if (offlineSnapshot) {
         renderCollections(offlineSnapshot.calendars)
@@ -1621,18 +1730,21 @@ async function restoreCalendar() {
         refreshCalendars()
       }
     }
-    if (!navigator.onLine) {
+    if (forceSync !== true && !navigator.onLine) {
       useOfflineCalendar()
       return
     }
     await loadCalendars()
-    accountConnected()
+    await accountConnected(forceSync === true)
   } catch (error) {
     if (error.status === 401 && AndroidTimeline.forgetCalendarAccount()) {
       const account = historyAccount()
       sessionStorage.removeItem(legacyCredentialsKey)
       auth = null
       offlineSnapshot = undefined
+      loadedOfflineAccount = undefined
+      pendingEvents = []
+      updatePendingStatus()
       offlineSyncRevision++
       await clearOfflineCalendar(account).catch(() => {})
       renderCollections([])
@@ -1650,10 +1762,14 @@ async function restoreCalendar() {
     }
   } finally {
     retryConnection.disabled = false
+    if (reconnectRequested) {
+      reconnectRequested = false
+      reconnectCalendar()
+    }
   }
 }
 
-retryConnection.addEventListener('click', restoreCalendar)
+retryConnection.addEventListener('click', reconnectCalendar)
 $('#disconnect').addEventListener('click', async () => {
   if (!AndroidTimeline.forgetCalendarAccount()) {
     settingsMessage.textContent = 'Could not clear the saved sign-in. Try again.'
@@ -1724,7 +1840,7 @@ loginForm.addEventListener('submit', async event => {
     auth = { server, username: loginForm.elements.username.value.trim(), token: loginForm.elements.token.value }
     await loadCalendars()
     localStorage.setItem(serverKey, server)
-    accountConnected()
+    await accountConnected()
     loginForm.elements.token.value = ''
     if (login.open) {
       login.close()
