@@ -199,7 +199,7 @@ function updateWalkView(isCalendar = location.hash === '#calendar') {
     button.setAttribute('aria-pressed', String(button.dataset.walkView === walkView));
   }
   if (!isCalendar && !walkTracking.hidden) window.updateWalkTracking();
-  movementHistory.setVisible(!isCalendar && daily);
+  movementHistory.setVisible(!isCalendar && daily && Boolean(library));
 }
 
 function renderView(preferredMonth) {
@@ -1307,7 +1307,10 @@ async function start() {
     const position = timelinePanel.hidden ? timelineScroll : window.scrollY;
     dayData.clear();
     walkData.clear();
+    const alreadyLoaded = Boolean(library);
     library = summary;
+    if (alreadyLoaded) movementHistory.refreshDates();
+    else updateWalkView();
     renderView(select.value);
     if (!timelinePanel.hidden) window.scrollTo(0, position);
     loading = false;

@@ -25,6 +25,45 @@ final class Movement {
         }
     }
 
+    enum Arrival { ON_FOOT, BY_CAR }
+
+    record OverviewEntry(Part part, Arrival arrival) {}
+
+    static List<OverviewEntry> overview(List<Part> parts) {
+        List<OverviewEntry> entries = new ArrayList<>();
+        Arrival arrival = null;
+        Part previous = null;
+        for (int i = 0; i < parts.size(); i++) {
+            Part part = parts.get(i);
+            if (previous != null && !connected(previous.last(), part.first())) arrival = null;
+            previous = part;
+            switch (part.label()) {
+                case "Walking", "Short walk" -> {
+                    entries.add(new OverviewEntry(part, null));
+                    arrival = Arrival.ON_FOOT;
+                }
+                case "Driving" -> arrival = Arrival.BY_CAR;
+                case "Cycling" -> arrival = null;
+                case "Incidental walking", "Stationary", "Moving" -> { }
+                case "Walk stop" -> {
+                    // A pause within an outing is distinct from its final stop.
+                    if (arrival != null && (i + 1 == parts.size()
+                            || !connected(part.last(), parts.get(i + 1).first()))) {
+                        entries.add(new OverviewEntry(part, arrival));
+                        arrival = null;
+                    }
+                }
+                default -> {
+                    if (arrival != null && (part.visit() || part.correction() != null)) {
+                        entries.add(new OverviewEntry(part, arrival));
+                        arrival = null;
+                    }
+                }
+            }
+        }
+        return entries;
+    }
+
     static Place nearest(List<Place> places, Point point) {
         Place best = null;
         double distance = Double.MAX_VALUE;

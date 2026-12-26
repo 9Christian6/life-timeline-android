@@ -592,8 +592,10 @@ public final class MainActivity extends Activity {
         }
 
         TimelineLibrary snapshot = library;
-        if (path.equals("/api/movement")) return json(movementHistory.dates());
-        if (path.startsWith("/api/movement/")) return json(movementHistory.data(request.getUrl().getLastPathSegment()));
+        if (path.equals("/api/movement")) return json(movementHistory.dates(snapshot));
+        if (path.startsWith("/api/movement/")) {
+            return json(movementHistory.data(request.getUrl().getLastPathSegment(), snapshot));
+        }
         if (path.equals("/api/photo-streak")) {
             var syncedDays = TimelineLibrary.readDesktopPhotoDays(desktop == null ? null : desktop.getParent());
             Object streak = snapshot != null && (!syncedDays.isEmpty() || TimelineLibrary.hasPhotoAccess(this))

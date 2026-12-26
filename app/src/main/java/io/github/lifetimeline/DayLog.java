@@ -64,6 +64,7 @@ final class DayLog {
     List<Movement.Fix> read(String date) throws IOException {
         List<Movement.Fix> fixes = new ArrayList<>();
         File file = new File(directory, LocalDate.parse(date) + ".csv");
+        if (!file.exists()) return fixes;
         try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
             String line;
             while ((line = reader.readLine()) != null) {

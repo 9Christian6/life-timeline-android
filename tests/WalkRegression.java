@@ -38,6 +38,10 @@ public final class WalkRegression {
         assert day.get(1).label().equals("Incidental walking");
         assert day.get(2).label().equals("Bouldering");
         assert day.get(3).label().equals("Incidental walking");
+        var drivingOverview = Movement.overview(day);
+        assert drivingOverview.size() == 1;
+        assert drivingOverview.get(0).part().place().equals(gym);
+        assert drivingOverview.get(0).arrival() == Movement.Arrival.BY_CAR;
         var stop = day.get(2);
         var change = new Movement.Correction(stop.first().time(), stop.last().time(), "Shopping");
         assert Movement.interpret(data, java.util.List.of(gym), java.util.List.of(change))
@@ -59,9 +63,19 @@ public final class WalkRegression {
         assert hike.get(1).label().equals("Walking");
         assert hike.get(2).label().equals("Walk stop");
         assert hike.get(3).label().equals("Walking");
+        var walkingOverview = Movement.overview(hike);
+        assert walkingOverview.size() == 2;
+        assert walkingOverview.stream().allMatch(entry -> entry.part().label().equals("Walking"));
         var destination = Movement.interpret(data, java.util.List.of(gym), java.util.List.of());
         assert destination.get(1).label().equals("Walking");
         assert destination.get(2).label().equals("Bouldering");
+        assert Movement.overview(destination).stream().anyMatch(entry ->
+                Movement.Arrival.ON_FOOT.equals(entry.arrival()) && gym.equals(entry.part().place()));
+        data.clear();
+        trace(data, 0, 100, 4, DayLog.Mode.Cycling);
+        trace(data, 340, 15, 11, DayLog.Mode.Walking);
+        trace(data, 500, 0, 60, DayLog.Mode.Stationary);
+        assert Movement.overview(Movement.interpret(data, java.util.List.of(gym), java.util.List.of())).isEmpty();
         data.clear();
         trace(data, 0, 0, 1, DayLog.Mode.Driving);
         data.add(new Movement.Fix(600_000, "", point(500), 5, DayLog.Mode.Driving));

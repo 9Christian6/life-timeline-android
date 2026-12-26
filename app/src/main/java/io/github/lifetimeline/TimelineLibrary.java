@@ -227,6 +227,16 @@ final class TimelineLibrary {
         }
     }
 
+    List<LocalDate> walkDates() {
+        return days.entrySet().stream().filter(entry -> !entry.getValue().routes.isEmpty())
+                .map(Map.Entry::getKey).toList();
+    }
+
+    List<Walk> walksOn(LocalDate date) {
+        Day day = days.get(date);
+        return day == null ? List.of() : day.routes;
+    }
+
     JSONObject dayWalks(String key, ContentResolver resolver, boolean originalLocation) {
         Day day;
         try {

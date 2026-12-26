@@ -38,7 +38,7 @@ export function attachMovementHistory(get) {
     pan.hidden = !touch.matches || mapElement.hidden;
     if (!parts.length) {
       layers?.clearLayers();
-      showStatus('No activities recorded for this date.');
+      showStatus('No walks or destinations for this date.');
       return;
     }
     if (!map) {
@@ -56,14 +56,17 @@ export function attachMovementHistory(get) {
     layers.clearLayers();
     bounds = L.latLngBounds([]);
     for (const part of parts) {
-      bounds.extend(L.latLngBounds(part.points));
+      const points = part.stop ? [part.stop] : part.segments.flat();
+      const partBounds = L.latLngBounds(points);
+      bounds.extend(partBounds);
       const selectPart = () => {
-        frame(L.latLngBounds(part.stop ? [part.stop] : part.points));
-        AndroidTimeline.movementActivity(date.value, part.start, part.end);
+        frame(partBounds);
+        if (part.routeId) location.hash = 'route=' + encodeURIComponent(part.routeId);
+        else AndroidTimeline.movementActivity(date.value, part.start, part.end);
       };
-      const layer = part.stop || part.points.length === 1
-        ? L.circleMarker(part.stop || part.points[0], { radius: 7, color: '#fff', weight: 2, fillColor: part.color, fillOpacity: 1 })
-        : L.polyline(part.points, { color: part.color, weight: 5 });
+      const layer = points.length === 1
+        ? L.circleMarker(points[0], { radius: 7, color: '#fff', weight: 2, fillColor: part.color, fillOpacity: 1 })
+        : L.polyline(part.segments, { color: part.color, weight: 5 });
       layer.addTo(layers).on('click', selectPart);
       const item = document.createElement('li');
       const button = document.createElement('button');
@@ -97,22 +100,22 @@ export function attachMovementHistory(get) {
     }
   }
 
-  async function loadDates() {
+  async function loadDates(recenter = true) {
     const request = ++generation;
     const previous = date.value;
     date.disabled = true;
-    showStatus('Loading recorded dates…');
+    if (recenter) showStatus('Loading recorded dates…');
     try {
       const { dates } = await get('/api/movement');
       if (panel.hidden || request !== generation) return;
       date.replaceChildren(...dates.map(day => new Option(dateFormat.format(new Date(day)), day)));
       if (!dates.length) {
-        showStatus('No locations recorded yet.');
+        showStatus('No walks or destinations recorded yet.');
         return;
       }
       if (dates.includes(previous)) date.value = previous;
       date.disabled = false;
-      await loadDay();
+      await loadDay(recenter || previous !== date.value);
     } catch (error) {
       if (!panel.hidden && request === generation) showStatus(error.message);
     }
@@ -140,5 +143,5 @@ export function attachMovementHistory(get) {
   pan.onclick = () => setPan(pan.getAttribute('aria-pressed') === 'false');
   window.refreshMovementHistory = () => loadDay(false);
   window.focusMovementPart = points => frame(L.latLngBounds(points));
-  return { setVisible };
+  return { setVisible, refreshDates: () => { if (!panel.hidden) loadDates(false); } };
 }
