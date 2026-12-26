@@ -54,21 +54,15 @@
         <button id="walk-calendar-options" type="button">Automatic calendar events</button>
       </div>
     </section>
-    <div id="walk-views" role="group" aria-label="Walks views" hidden>
-      <button type="button" data-walk-view="activity" aria-controls="movement-history" aria-pressed="true">Daily activity</button>
-      <button type="button" data-walk-view="routes" aria-controls="timeline" aria-pressed="false">Saved walks</button>
-    </div>
     <div id="status" role="status">Indexing your library…</div>
-    <section id="movement-history" aria-label="Daily location history" hidden>
+    <section id="movement-history" aria-labelledby="movement-title" hidden>
+      <h2 id="movement-title">Daily activity</h2>
       <div class="movement-controls">
         <label>Date <select id="movement-date" disabled></select></label>
         <button id="movement-places" type="button">Places</button>
-        <button id="movement-fit" type="button" disabled>Whole day</button>
-        <button id="movement-pan" type="button" aria-pressed="false" hidden>Pan and zoom map</button>
       </div>
       <p id="movement-status" role="status" hidden></p>
-      <div id="movement-map" class="route-map" role="region" aria-label="Daily activity map" hidden></div>
-      <ul id="movement-activities" aria-label="Activities"></ul>
+      <div id="movement-map"></div>
     </section>
     <div id="month-start" class="month-boundary" aria-hidden="true" hidden></div>
     <div id="timeline"></div>

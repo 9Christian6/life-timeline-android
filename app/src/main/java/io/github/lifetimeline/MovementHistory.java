@@ -52,7 +52,8 @@ final class MovementHistory {
         var dates = new TreeSet<String>(Comparator.reverseOrder());
         dates.addAll(Arrays.asList(log.dates()));
         if (library != null) library.walkDates().forEach(date -> dates.add(date.toString()));
-        return TimelineLibrary.object("dates", new JSONArray(dates));
+        return TimelineLibrary.object("dates", new JSONArray(dates),
+                "hasUndated", library != null && !library.undatedWalks().isEmpty());
     }
 
     private List<Part> day(String date) throws IOException {
@@ -60,15 +61,20 @@ final class MovementHistory {
     }
 
     JSONObject data(String date, TimelineLibrary library) throws IOException {
-        LocalDate day = LocalDate.parse(date);
+        LocalDate day = date.equals("undated") ? null : LocalDate.parse(date);
         List<DayEntry> entries = new ArrayList<>();
-        List<Part> walking = new ArrayList<>();
-        for (var item : Movement.overview(day(date))) {
+        List<RecordedInterval> savedIntervals = new ArrayList<>();
+        if (library != null) {
+            var walks = day == null ? library.undatedWalks() : library.walksOn(day);
+            for (var walk : walks) addSavedWalk(entries, walk, day, savedIntervals);
+        }
+        for (var item : day == null ? List.<Movement.OverviewEntry>of() : Movement.overview(day(date))) {
             Part part = item.part();
             if (item.arrival() == null) {
-                walking.add(part);
+                if (savedIntervals.stream().anyMatch(interval -> interval.covers(part))) continue;
                 entries.add(new DayEntry(part.first().time(), TimelineLibrary.object(
-                        "title", title(part), "color", "#087451", "segments", new JSONArray().put(path(part)),
+                        "title", title(part), "segments", new JSONArray().put(path(part)),
+                        "timestamps", new JSONArray().put(times(part)),
                         "start", part.first().time(), "end", part.last().time())));
             } else {
                 boolean drove = item.arrival() == Movement.Arrival.BY_CAR;
@@ -80,9 +86,6 @@ final class MovementHistory {
                         "start", part.first().time(), "end", part.last().time())));
             }
         }
-        if (library != null) {
-            for (var route : library.walksOn(day)) addSavedWalk(entries, route, day, walking);
-        }
         JSONArray parts = new JSONArray();
         entries.stream().sorted(Comparator.comparingLong(DayEntry::start)).map(DayEntry::json).forEach(parts::put);
         return TimelineLibrary.object("parts", parts);
@@ -90,41 +93,56 @@ final class MovementHistory {
 
     private record DayEntry(long start, JSONObject json) {}
 
+    private record RecordedInterval(long start, long end) {
+        boolean covers(Part part) {
+            // The walk recorder and the daily log can start or stop one sample apart.
+            return start - 15_000 <= part.first().time() && part.last().time() <= end + 15_000;
+        }
+    }
+
     private static void addSavedWalk(List<DayEntry> entries, TimelineLibrary.Walk walk, LocalDate day,
-                                     List<Part> loggedWalks) {
+                                     List<RecordedInterval> savedIntervals) {
         ZoneId zone = ZoneId.systemDefault();
-        long startOfDay = day.atStartOfDay(zone).toInstant().toEpochMilli();
-        long nextDay = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        long startOfDay = day == null ? Long.MIN_VALUE : day.atStartOfDay(zone).toInstant().toEpochMilli();
+        long nextDay = day == null ? Long.MAX_VALUE : day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
         long first = Long.MAX_VALUE;
         JSONArray segments = new JSONArray();
+        JSONArray timestamps = new JSONArray();
         for (var recording : walk.isOuting() ? walk.parts() : List.of(walk)) {
             var route = recording.route();
-            if (!route.dates().contains(day)) continue;
-            long start = route.first() == null ? startOfDay : Math.max(route.first(), startOfDay);
+            if (day != null && !route.dates().contains(day)) continue;
+            long start = route.first() == null ? (day == null ? Long.MAX_VALUE : startOfDay)
+                    : Math.max(route.first(), startOfDay);
             long end = route.last() == null ? start : Math.min(route.last(), nextDay);
-            if (route.first() != null && loggedWalks.stream().anyMatch(part ->
-                    part.first().time() <= end && part.last().time() >= start)) continue;
 
             long sortStart = route.first() == null && recording.filename() != null && TrackStore.validName(recording.filename())
                     ? Long.parseLong(recording.filename().substring(0, recording.filename().indexOf('-'))) : start;
             for (var segment : route.segments()) {
                 JSONArray points = new JSONArray();
+                JSONArray times = new JSONArray();
                 for (var point : segment) {
                     Long time = point.time();
                     if (time == null || (time >= startOfDay && time < nextDay)) {
                         points.put(new JSONArray().put((Object) point.lat()).put((Object) point.lon()));
+                        times.put(time == null ? JSONObject.NULL : time);
                     } else if (points.length() > 0) {
                         segments.put(points);
+                        timestamps.put(times);
                         points = new JSONArray();
+                        times = new JSONArray();
                     }
                 }
-                if (points.length() > 0) segments.put(points);
+                if (points.length() > 0) {
+                    segments.put(points);
+                    timestamps.put(times);
+                }
             }
+            if (route.first() != null && end >= start) savedIntervals.add(new RecordedInterval(start, end));
             first = Math.min(first, sortStart);
         }
         if (segments.length() > 0) {
             entries.add(new DayEntry(first, TimelineLibrary.object("title", walk.route().name(),
-                    "color", "#087451", "segments", segments, "routeId", walk.id())));
+                    "segments", segments, "timestamps", timestamps, "routeId", walk.id())));
         }
     }
 
@@ -159,6 +177,12 @@ final class MovementHistory {
         JSONArray points = new JSONArray();
         for (Fix f : p.fixes()) points.put(coordinates(f.point()));
         return points;
+    }
+
+    private static JSONArray times(Part p) {
+        JSONArray times = new JSONArray();
+        for (Fix fix : p.fixes()) times.put(fix.time());
+        return times;
     }
 
     private void options(String date, Part p) {

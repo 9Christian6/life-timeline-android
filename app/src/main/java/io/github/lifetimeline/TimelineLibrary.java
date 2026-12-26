@@ -237,6 +237,10 @@ final class TimelineLibrary {
         return day == null ? List.of() : day.routes;
     }
 
+    List<Walk> undatedWalks() {
+        return undated;
+    }
+
     JSONObject dayWalks(String key, ContentResolver resolver, boolean originalLocation) {
         Day day;
         try {

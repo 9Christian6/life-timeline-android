@@ -133,7 +133,7 @@ function viewDays(days) {
   switch (currentView) {
     case 'photos': return days.filter(day => day.photos);
     case 'journal': return days.filter(day => day.journal);
-    case 'walks': return days.filter(day => day.routes);
+    case 'walks': return [];
     default: return days.filter(day => day.photos || day.journal || day.routes);
   }
 }
@@ -162,11 +162,7 @@ document.addEventListener('visibilitychange', updatePhotoStreak);
 const walkTracking = byId('walk-tracking');
 const walkTrackingStatus = byId('walk-tracking-status');
 const walkTrackingToggle = byId('toggle-walk-tracking');
-const walkViews = byId('walk-views');
-const walkViewButtons = [...walkViews.querySelectorAll('button')];
-const movementHistory = attachMovementHistory(get);
-let walkView = 'activity';
-const showingDailyActivity = () => currentView === 'walks' && walkView === 'activity';
+const movementHistory = attachMovementHistory(get, renderMovementDay, loadMovementPhotos);
 window.updateWalkTracking = () => {
   const { enabled, busy, status } = JSON.parse(AndroidTimeline.walkTracking());
   if (walkTrackingStatus.textContent !== status) walkTrackingStatus.textContent = status;
@@ -176,28 +172,16 @@ window.updateWalkTracking = () => {
 walkTrackingToggle.onclick = () => AndroidTimeline.toggleWalkTracking();
 byId('walk-merge').onclick = () => AndroidTimeline.mergeWalks();
 byId('walk-calendar-options').onclick = () => AndroidTimeline.walkCalendarOptions();
-for (const button of walkViewButtons) {
-  button.onclick = () => {
-    if (walkView === button.dataset.walkView) return;
-    walkView = button.dataset.walkView;
-    updateWalkView();
-    if (library) renderView();
-  };
-}
 window.openWalks = () => {
   if (detail.open) detail.close();
   selectTimelineView('walks');
 };
 
 function updateWalkView(isCalendar = location.hash === '#calendar') {
-  walkTracking.hidden = currentView !== 'walks';
-  walkViews.hidden = walkTracking.hidden;
-  const daily = showingDailyActivity();
+  const daily = currentView === 'walks';
+  walkTracking.hidden = !daily;
   timeline.hidden = daily;
   byId('counts').hidden = daily;
-  for (const button of walkViewButtons) {
-    button.setAttribute('aria-pressed', String(button.dataset.walkView === walkView));
-  }
   if (!isCalendar && !walkTracking.hidden) window.updateWalkTracking();
   movementHistory.setVisible(!isCalendar && daily && Boolean(library));
 }
@@ -206,8 +190,7 @@ function renderView(preferredMonth) {
   photoStreak.hidden = currentView !== 'timeline' || !photoStreak.textContent;
   updatePhotoStreak();
   const visible = library.days.map(day => ({ ...day, photos: visiblePhotoCount(day) }));
-  const daily = showingDailyActivity();
-  const view = daily ? [] : viewDays(visible);
+  const view = viewDays(visible);
   const days = oldestFirst() ? view.reverse() : view;
   const grouped = new Map();
   for (const day of days) {
@@ -235,7 +218,6 @@ function renderView(preferredMonth) {
     number.toLocaleString() + ' ' + (number === 1 ? one : plural)
   ).join(' · ');
   const messages = [...library.warnings];
-  if (currentView === 'walks' && !daily && !library.routes) messages.push('Enable daily location tracking to start recording, or import recordings through Library sources.');
   if (currentView === 'journal' && !days.length) messages.push('Import a journal in Library sources or sync it from the desktop over USB.');
   if (!days.length && (currentView === 'timeline' || currentView === 'photos')) messages.push('No entries in this view.');
   byId('status').textContent = messages.join('\n');
@@ -249,22 +231,6 @@ function startAt(index) {
   inlineWalkMaps.clear();
   monthSections.clear();
   timeline.replaceChildren();
-  if (currentView === 'walks' && !showingDailyActivity() && library.undated.length) {
-    const section = element('section', '', 'month');
-    section.append(element('h2', 'Undated walks'));
-    for (const route of library.undated) {
-      const node = element('article', '', 'day');
-      node.dataset.route = route.id;
-      const header = element('header', '', 'day-header');
-      const heading = element('h3');
-      heading.append(link(route.name, 'route=' + route.id));
-      header.append(heading);
-      node.append(header);
-      addWalkPreview(node);
-      section.append(node);
-    }
-    timeline.append(section);
-  }
   firstMonth = index;
   nextMonth = index;
   if (months[index]) {
@@ -307,7 +273,6 @@ function buildMonth(index) {
       overview.setAttribute('aria-busy', 'true');
       node.append(overview);
     }
-    if (currentView === 'walks') addWalkPreview(node);
     if (node.classList.contains('has-photos') || node.classList.contains('has-journal') || node.querySelector('.day-overview')) {
       dayObserver.observe(node);
     }
@@ -316,13 +281,6 @@ function buildMonth(index) {
   return section;
 }
 
-function addWalkPreview(node) {
-  const preview = element('div', '', 'walk-preview');
-  preview.setAttribute('aria-busy', 'true');
-  preview.append(element('div', '', 'route-map'));
-  node.append(preview);
-  dayObserver.observe(node);
-}
 
 const monthBoundaries = new IntersectionObserver(entries => {
   let changed = false;
@@ -631,9 +589,10 @@ const walkSpeed = new Intl.NumberFormat(undefined, {
 });
 
 function walkTrack(path, timestamps, map) {
-  const samples = path.flatMap((segment, segmentIndex) => segment.map((point, index) => ({
-    point, time: Date.parse(timestamps?.[segmentIndex]?.[index]), startsSegment: index === 0,
-  })));
+  const samples = path.flatMap((segment, segmentIndex) => segment.map((point, index) => {
+    const time = timestamps?.[segmentIndex]?.[index];
+    return { point, time: typeof time === 'number' ? time : Date.parse(time), startsSegment: index === 0 };
+  }));
   const first = samples[0];
   const last = samples.at(-1);
   const hasTiming = samples.length > 1 && samples.every(({ time }, index) =>
@@ -683,7 +642,7 @@ function formatWalkDuration(milliseconds) {
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${remainder}` : `${minutes}:${remainder}`;
 }
 
-function drawRoutes(container, status, walks, reset, photos) {
+function drawRoutes(container, status, walks, reset, photos, destinations) {
   const frame = container.parentElement;
   const header = element('div', '', 'walk-map-header');
   const stats = element('dl', '', 'walk-stats');
@@ -696,7 +655,7 @@ function drawRoutes(container, status, walks, reset, photos) {
   });
   const [distanceValue, durationValue, speedValue] = values;
   stats.setAttribute('aria-live', 'polite');
-  header.append(stats);
+  if (walks.length) header.append(stats);
   frame.before(header);
   const picker = walks.length > 1 ? element('select') : null;
   const scrubber = element('div', '', 'walk-scrubber');
@@ -707,7 +666,7 @@ function drawRoutes(container, status, walks, reset, photos) {
   range.value = '0';
   range.setAttribute('aria-orientation', 'vertical');
   scrubber.append(element('span', 'Start'), range, element('span', 'End'));
-  frame.append(scrubber);
+  if (walks.length) frame.append(scrubber);
   const touch = matchMedia('(any-pointer: coarse)').matches;
   const map = L.map(container, {
     dragging: !touch,
@@ -760,6 +719,18 @@ function drawRoutes(container, status, walks, reset, photos) {
     bounds.extend(line.getBounds());
     return { name, line, start, end, control, path, timestamps, recordingStats };
   });
+  for (const { position, color, control, open } of destinations) {
+    const destinationBounds = L.latLngBounds([position]);
+    bounds.extend(destinationBounds);
+    const visit = () => {
+      if (reset) reset.disabled = false;
+      focusBounds(destinationBounds);
+      open();
+    };
+    L.circleMarker(position, { radius: 7, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1 })
+      .addTo(map).on('click', visit);
+    control?.addEventListener('click', visit);
+  }
   for (const { position: [lon, lat], media, estimated, open } of photos) {
     const label = media.name + (estimated ? ' (estimated location)' : '');
     const icon = L.divIcon({
@@ -821,16 +792,18 @@ function drawRoutes(container, status, walks, reset, photos) {
   function focusWalk(selected, reveal = false) {
     if (selected) selectWalk(selected);
     if (reset) reset.disabled = !selected;
-    const target = selected ? selected.line.getBounds() : bounds;
-    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reveal) {
       const stickyHeader = container.closest('dialog')?.querySelector('.detail-header')
         ?? document.querySelector('.app-header');
       header.style.scrollMarginTop = stickyHeader.offsetHeight + 6 + 'px';
-      header.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+      header.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     }
+    focusBounds(selected ? selected.line.getBounds() : bounds);
+  }
+
+  function focusBounds(target) {
     map.stop();
-    if (reducedMotion) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
       map.fitBounds(target, { ...fitOptions, animate: false });
     } else {
       map.flyToBounds(target, { ...fitOptions, duration: 0.55 });
@@ -856,21 +829,23 @@ function drawRoutes(container, status, walks, reset, photos) {
   }
   reset?.addEventListener('click', () => focusWalk(null, true));
   map.fitBounds(bounds, fitOptions);
-  selectWalk(layers[0]);
-  positionMarker.addTo(map);
+  if (layers.length) {
+    selectWalk(layers[0]);
+    positionMarker.addTo(map);
+  }
   return map;
 }
 
-function renderWalkMap(content, walks, footer, reset = null, photos = []) {
+function renderWalkMap(content, walks, footer, reset = null, photos = [], destinations = []) {
   const map = element('div', '', 'route-map');
-  map.setAttribute('aria-label', walks.length > 1 ? 'Walking routes map' : 'Walking route map');
+  map.setAttribute('aria-label', destinations.length ? 'Daily activity map' : 'Walking routes map');
   map.setAttribute('role', 'region');
   const status = element('p', 'Map tiles unavailable.', 'map-status');
   status.hidden = true;
   const frame = element('div', '', 'walk-map-frame');
   frame.append(map);
   content.replaceChildren(frame, status, ...footer);
-  return drawRoutes(map, status, walks, reset, photos);
+  return drawRoutes(map, status, walks, reset, photos, destinations);
 }
 
 function walkMarkers(date, day, photos) {
@@ -884,8 +859,9 @@ function walkMarkers(date, day, photos) {
   });
 }
 
-function renderDayWalks(content, date, day, { routes, photos }) {
+function renderDayRoutes(content, routes, photos, destinations = []) {
   const legend = element('ul', '', 'walk-legend');
+  legend.setAttribute('aria-label', destinations.length ? 'Walks and destinations' : 'Walks');
   const walks = routes.map((route, index) => {
     const row = element('li');
     const color = walkColor(index);
@@ -896,43 +872,75 @@ function renderDayWalks(content, date, day, { routes, photos }) {
     swatch.setAttribute('aria-hidden', 'true');
     swatch.style.backgroundColor = color;
     control.prepend(swatch);
-    const details = link('Details', 'route=' + route.id);
+    const details = route.id ? link('Details', 'route=' + encodeURIComponent(route.id)) : element('button', 'Edit activity');
+    if (!route.id) {
+      details.type = 'button';
+      details.onclick = route.edit;
+    }
     details.setAttribute('aria-label', 'Details for ' + route.name);
     row.append(control, details);
     legend.append(row);
     return { ...route, color, control };
   });
-  if (!walks.length) {
+  for (const destination of destinations) {
+    const row = element('li');
+    const control = element('button', destination.name, 'walk-focus');
+    control.type = 'button';
+    const swatch = element('span', '', 'walk-swatch');
+    swatch.style.backgroundColor = destination.color;
+    swatch.setAttribute('aria-hidden', 'true');
+    control.prepend(swatch);
+    row.append(control);
+    legend.append(row);
+    destination.control = control;
+  }
+  if (!walks.length && !destinations.length) {
     content.replaceChildren(element('p', 'No walks available for this date.'));
     return;
   }
-  const reset = walks.length > 1 ? element('button', 'Show all walks', 'walk-reset') : null;
+  const reset = walks.length + destinations.length > 1
+    ? element('button', destinations.length ? 'Whole day' : 'Show all walks', 'walk-reset') : null;
   if (reset) {
     reset.type = 'button';
     reset.disabled = true;
   }
   const footer = reset ? [reset, legend] : [legend];
-  return renderWalkMap(content, walks, footer, reset, walkMarkers(date, day, photos));
+  return renderWalkMap(content, walks, footer, reset, photos, destinations);
+}
+
+function renderDayWalks(content, date, day, { routes, photos }) {
+  return renderDayRoutes(content, routes, walkMarkers(date, day, photos));
+}
+
+function renderMovementDay(content, date, parts, photos) {
+  const walks = [], destinations = [];
+  for (const part of parts) {
+    const edit = () => AndroidTimeline.movementActivity(date, part.start, part.end);
+    if (part.stop) {
+      destinations.push({ name: part.title, position: part.stop, color: part.color, open: edit });
+    } else {
+      walks.push({ id: part.routeId, name: part.title, edit, timestamps: part.timestamps,
+        segments: part.segments.map(segment => segment.map(([lat, lon]) => [lon, lat])) });
+    }
+  }
+  return renderDayRoutes(content, walks, photos, destinations);
+}
+
+async function loadMovementPhotos(date) {
+  const [day, walks] = await Promise.all([loadDay(date), loadWalks(date)]);
+  return walkMarkers(date, day, walks.photos);
 }
 
 async function fillWalks(node) {
   const preview = node.querySelector('.walk-preview');
   preview.setAttribute('aria-busy', 'true');
-  const { date, route } = node.dataset;
+  const { date } = node.dataset;
   try {
-    const data = date
-      ? await Promise.all([loadDay(date), loadWalks(date)])
-      : await get('/api/route/' + encodeURIComponent(route));
+    const data = await Promise.all([loadDay(date), loadWalks(date)]);
     if (!node.isConnected || inlineWalkMaps.has(node)) return;
-    if (timelinePanel.hidden) {
-      if (node.classList.contains('timeline-day')) return;
-      dayObserver.observe(node);
-      return;
-    }
+    if (timelinePanel.hidden) return;
     if (!preview.getClientRects().length) return;
-    const map = date
-      ? renderDayWalks(preview, date, ...data)
-      : renderWalkMap(preview, [{ ...data, color: walkColor(0) }], []);
+    const map = renderDayWalks(preview, date, ...data);
     if (map) inlineWalkMaps.set(node, map);
   } catch (error) {
     preview.replaceChildren(element('p', error.message));
