@@ -4,10 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class WalkCandidate {
-    private static final long LOCAL_STOP_MS = 3 * 60_000L;
-    private static final double LOCAL_STOP_RADIUS_METERS = 40;
-    private static final long MIN_DURATION_MS = 5 * 60_000L;
-    private static final double MIN_DISTANCE_METERS = 300;
+    private static final long MIN_DURATION_MS = 3 * 60_000L;
+    private static final double MIN_DISTANCE_METERS = 200;
     private static final double MIN_EXCURSION_METERS = 100;
     private static final double RETURN_RADIUS_METERS = 60;
 
@@ -27,7 +25,7 @@ final class WalkCandidate {
     }
 
     long waitForResumeMillis() {
-        return qualifies() ? OutingBoundary.SHORT_PAUSE_MS : OutingBoundary.MAX_PAUSE_MS;
+        return returned() ? OutingBoundary.SHORT_PAUSE_MS : OutingBoundary.MAX_PAUSE_MS;
     }
 
     boolean canContinue(long elapsedMillis, TrackStore.Point next, boolean reconnecting) {
@@ -35,8 +33,7 @@ final class WalkCandidate {
         if (gap <= 0 || gap > waitForResumeMillis()) return false;
         if (!reconnecting) return true;
         double distanceBetween = TrackStore.distanceMeters(lastPoint(), next);
-        if (gap > LOCAL_STOP_MS && distanceBetween > LOCAL_STOP_RADIUS_METERS) return false;
-        return OutingBoundary.continues(gap, distanceBetween, qualifies());
+        return OutingBoundary.continues(gap, distanceBetween, returned());
     }
 
     void add(long elapsedMillis, TrackStore.Point point, long breakMillis) {
@@ -50,8 +47,11 @@ final class WalkCandidate {
 
     boolean qualifies() {
         return activeMillis >= MIN_DURATION_MS
-                && distance >= MIN_DISTANCE_METERS && furthestFromStart >= MIN_EXCURSION_METERS
-                && distanceFromStart(lastPoint()) <= RETURN_RADIUS_METERS;
+                && distance >= MIN_DISTANCE_METERS && furthestFromStart >= MIN_EXCURSION_METERS;
+    }
+
+    private boolean returned() {
+        return qualifies() && distanceFromStart(lastPoint()) <= RETURN_RADIUS_METERS;
     }
 
     long startMillis() {

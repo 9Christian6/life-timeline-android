@@ -2,7 +2,7 @@ package io.github.lifetimeline;
 
 final class OutingBoundary {
     static final long SHORT_PAUSE_MS = 2 * 60_000;
-    static final long MAX_PAUSE_MS = 8 * 60_000;
+    static final long MAX_PAUSE_MS = 120 * 60_000;
 
     private OutingBoundary() {}
 
@@ -10,11 +10,10 @@ final class OutingBoundary {
         if (gapMillis < 0 || gapMillis > MAX_PAUSE_MS
                 || (completedLoop && gapMillis >= SHORT_PAUSE_MS)) return false;
 
-        // A brief gap can hide walking or GPS error. A longer break must end near where it began.
+        // Allow missed walking samples for short gaps. A visit must resume at the same place.
         double seconds = gapMillis / 1000.0;
-        double radius = gapMillis <= SHORT_PAUSE_MS
-                ? Math.min(110, 30 + 1.4 * seconds)
-                : Math.max(25, 110 - 0.35 * (seconds - 120));
+        double radius = seconds <= 300 ? Math.min(200, 45 + 1.6 * seconds)
+                : Math.max(75, 200 - (seconds - 300) * 0.7);
         return gapMeters <= radius;
     }
 

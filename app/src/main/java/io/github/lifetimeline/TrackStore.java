@@ -16,6 +16,11 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
+import java.util.TreeSet;
+import java.io.FileOutputStream;
+import java.io.DataOutputStream;
+import java.io.DataInputStream;
 
 final class TrackStore {
     private static final String TIMED_SUFFIX = ".walk2";
@@ -53,7 +58,29 @@ final class TrackStore {
 
     private final File directory;
 
+    private final File transport;
+
+    void transportStarted(long time) throws IOException {
+        try (DataOutputStream out = new DataOutputStream(new FileOutputStream(transport, true))) {
+            out.writeLong(time);
+        }
+    }
+
+    private NavigableSet<Long> transportStarts() {
+        NavigableSet<Long> starts = new TreeSet<>();
+        if (!transport.exists()) return starts;
+        try (DataInputStream input = new DataInputStream(new BufferedInputStream(new FileInputStream(transport)))) {
+            while (true) starts.add(input.readLong());
+        } catch (EOFException end) {
+            return starts;
+        } catch (IOException error) {
+            // Avoid automatic joins when transport history is unavailable.
+            return null;
+        }
+    }
+
     TrackStore(File filesDir) {
+        transport = new File(filesDir, "transport-starts");
         directory = new File(filesDir, "walks");
     }
 
@@ -128,6 +155,7 @@ final class TrackStore {
         Point outingStart = null;
         double outingDistance = 0;
         long previousStart = 0;
+        NavigableSet<Long> starts = transportStarts();
 
         for (Walk walk : walks) {
             Summary summary = cache.get(walk);
@@ -139,7 +167,9 @@ final class TrackStore {
                 }
             }
             used.put(walk, summary);
-            if (!continues(previous, previousStart, summary, walk.startMillis(), outingStart, outingDistance)) {
+            Long departure = starts == null ? null : starts.higher(previousStart);
+            if (starts == null || (departure != null && departure <= walk.startMillis())
+                    || !continues(previous, previousStart, summary, walk.startMillis(), outingStart, outingDistance)) {
                 current = new ArrayList<>();
                 outings.add(current);
                 outingStart = summary == null ? null : summary.first();
