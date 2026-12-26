@@ -196,7 +196,7 @@ function renderView(preferredMonth) {
   byId('page-title').textContent = labels[currentView];
   byId('jump').hidden = !months.length;
   byId('sort').hidden = currentView !== 'timeline';
-  monthScrubber.hidden = currentView !== 'timeline' || months.length < 2;
+  monthScrubber.hidden = months.length < 2 || !['timeline', 'photos'].includes(currentView);
   monthRange.max = Math.max(0, months.length - 1);
   const counts = [
     ['photo or video', 'photos and videos', visible.reduce((count, day) => count + day.photos, 0)],

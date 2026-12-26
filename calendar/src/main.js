@@ -10,6 +10,7 @@ import { adjustedEndForStart, adjustedAllDayEnd, addCalendarDays } from './event
 import { simpleRecurrence } from './recurrence.js'
 import { copyEventCalendar } from './copy-event.js'
 import { attachCalendarSwipe } from './calendar-swipe.js'
+import { enableWeekZoom } from './week-zoom.js'
 import { applyScopedRecurrence } from './scoped-recurrence.js'
 import { syncedEventColor, oneCalendarColorChanges } from './onecalendar-colors.js'
 import { appendHistory, changeHistory, completeHistory, historyTarget } from './history.js'
@@ -444,9 +445,12 @@ const calendar = new Calendar($('#calendar'), {
   navLinks: true,
   navLinkDayClick: date => { if (!calendarSwipe.isPaging()) calendar.changeView('timeGridDay', date) },
   eventAllow: (dropInfo, event) => !calendarSwipe.isPaging() && !dropInfo.allDay && !event.allDay,
-  dateClick: ({ date, allDay }) => openNewCalendarEvent(date, null, allDay),
-  select: ({ start, end, allDay }) => {
+  dateClick: ({ date, allDay, jsEvent }) => {
+    if (jsEvent?.type !== 'touchcancel') openNewCalendarEvent(date, null, allDay)
+  },
+  select: ({ start, end, allDay, jsEvent }) => {
     calendar.unselect()
+    if (jsEvent?.type === 'touchcancel') return
     // A single time slot uses the editor default. A dragged range keeps its end time.
     const selectedEnd = allDay || end - start > slotMilliseconds ? end : null
     openNewCalendarEvent(start, selectedEnd, allDay)
@@ -467,6 +471,10 @@ const calendar = new Calendar($('#calendar'), {
   }
 })
 calendar.render()
+enableWeekZoom($('#calendar'), calendar, {
+  onStart: calendarSwipe.cancelPaging,
+  onEnd: calendarSwipe.refreshPreviews,
+})
 monthPreview = new Calendar($('#month-preview'), {
   ...monthGridOptions, firstDay: preferences.firstDay,
   headerToolbar: { left: 'prev', center: 'title', right: 'next' },

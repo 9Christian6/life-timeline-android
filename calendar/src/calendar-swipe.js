@@ -166,6 +166,11 @@ export function attachCalendarSwipe(element, {
     finish(page, 0)
   }
 
+  function cancelPaging() {
+    cancel()
+    interrupt?.()
+  }
+
   element.addEventListener('pointerdown', () => interrupt?.(), { capture: true, passive: true })
   element.addEventListener('touchstart', event => {
     interrupt?.()
@@ -270,5 +275,5 @@ export function attachCalendarSwipe(element, {
     queueMicrotask(() => finish(page, direction))
   }, { capture: true })
 
-  return { isPaging: () => settling || Boolean(gesture?.locked), schedulePreviews, refreshPreviews }
+  return { isPaging: () => settling || Boolean(gesture?.locked), cancelPaging, schedulePreviews, refreshPreviews }
 }
