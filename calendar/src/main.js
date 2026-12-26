@@ -335,7 +335,6 @@ function calendarPage(source, direction) {
 }
 
 function previewKey(source, direction) {
-  if (direction === 0 && source.view.type !== 'timeGridWeek') return null
   return `${source.view.type}/${calendarPage(source, direction).getTime()}`
 }
 
@@ -349,7 +348,7 @@ function renderSwipePreview(host, direction, source, options, events, markDays) 
     initialView: view.type,
     firstDay: source.getOption('firstDay'),
     weekends: source.getOption('weekends'),
-    nowIndicator: view.type === 'timeGridWeek' && date <= now && now < addCalendarDays(date, 7),
+    nowIndicator: view.type !== 'dayGridMonth' && date <= now && now < addCalendarDays(date, view.type === 'timeGridWeek' ? 7 : 1),
     eventTimeFormat: source.getOption('eventTimeFormat'),
     slotLabelFormat: source.getOption('slotLabelFormat'),
     headerToolbar: false,

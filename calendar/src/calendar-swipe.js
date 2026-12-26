@@ -1,11 +1,10 @@
+import { releaseVelocity, settleMotion } from './page-motion.js'
+
 const TOUCH_SLOP = 10
 const AXIS_RATIO = 1.25
 const FLICK_SPEED = .45
 const VELOCITY_WINDOW = 100
 const MAX_PREVIEWS = 5
-// AndroidX ViewPager uses a quintic ease-out. Sample it for the compositor timing function.
-const weekEaseOut = `linear(${Array.from({ length: 21 }, (_, step) =>
-  (1 - (1 - step / 20) ** 5).toFixed(5)).join(', ')})`
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
 function translate(x) {
@@ -112,16 +111,7 @@ export function attachCalendarSwipe(element, {
     }
     try {
       if (!reducedMotion.matches && page.moving && from !== target) {
-        const distance = Math.abs(target - from)
-        const launchSpeed = Math.max(0, Math.sign(target - from) * velocity)
-        const nativeWeek = page.surface !== page.grid && CSS.supports('animation-timing-function', weekEaseOut)
-        const duration = nativeWeek
-          ? Math.max(110, Math.min(280, launchSpeed > .4 ? 5 * distance / launchSpeed : 95 + distance / page.width * 135))
-          : Math.max(115, Math.min(280, 125 + distance * .36 - launchSpeed * 30))
-        // Continue from the finger's release speed and ease to a stop.
-        const initialSlope = Math.min(3.2, Math.max(.25, launchSpeed * duration / distance))
-        const easing = nativeWeek ? weekEaseOut : `cubic-bezier(.22, ${.22 * initialSlope}, .32, 1)`
-        const options = { duration, easing, fill: 'forwards' }
+        const options = { ...settleMotion(target - from, page.width, velocity), fill: 'forwards' }
         const slide = (node, shift) => node.animate([
           { transform: translate(from + shift) }, { transform: translate(target + shift) },
         ], options)
@@ -130,7 +120,8 @@ export function attachCalendarSwipe(element, {
           ...page.previews.map(([side, host]) => slide(host, side * page.width)),
         ]
         if (direction && page.surface !== page.grid && hasDestination) {
-          // Start the compositor animation before rendering the new active week behind it.
+          // Give the compositor a frame before FullCalendar lays out the new grid.
+          await animations[0].ready
           await nextFrame()
           commit()
         }
@@ -231,7 +222,9 @@ export function attachCalendarSwipe(element, {
       gesture.samples.push({ x: finger.clientX, time: event.timeStamp })
       while (gesture.samples.length > 1 && event.timeStamp - gesture.samples[0].time > VELOCITY_WINDOW) gesture.samples.shift()
     }
-    gesture.offset = Math.max(-gesture.width, Math.min(dx, gesture.width))
+    // Do not uncover an empty page while the idle preview cache is warming.
+    const available = gesture.previews.some(([side]) => side === -Math.sign(dx))
+    gesture.offset = available ? Math.max(-gesture.width, Math.min(dx, gesture.width)) : 0
     if (!gesture.moving || gesture.frame !== undefined) return
     const page = gesture
     page.frame = requestAnimationFrame(() => move(page))
@@ -248,17 +241,20 @@ export function attachCalendarSwipe(element, {
     }
     const finger = event.changedTouches[0]
     const dx = finger.clientX - page.x
-    const sample = page.samples[0]
-    const elapsed = event.timeStamp - sample.time
-    const velocity = elapsed > 0 && elapsed <= VELOCITY_WINDOW ? (finger.clientX - sample.x) / elapsed : 0
+    const velocity = releaseVelocity(page.samples, finger.clientX, event.timeStamp)
     const flick = Math.abs(dx) >= 24 && Math.sign(dx) * velocity >= FLICK_SPEED
     const farEnough = Math.abs(dx) >= Math.min(100, page.width * .32)
     const direction = !event.touches.length && finger.identifier === page.id && (flick || farEnough)
       ? (dx < 0 ? 1 : -1) : 0
     settling = true
     if (event.cancelable) event.preventDefault()
+    // Flush the last drag sample before the first compositor frame.
+    if (page.moving && page.frame !== undefined) {
+      cancelAnimationFrame(page.frame)
+      move(page)
+    }
     // Finish FullCalendar's touch handlers before swapping out the view.
-    requestAnimationFrame(() => { void finish(page, direction, velocity) })
+    queueMicrotask(() => { void finish(page, direction, velocity) })
   }, { capture: true })
 
   return { isPaging: () => settling || Boolean(gesture?.locked), schedulePreviews, refreshPreviews }
