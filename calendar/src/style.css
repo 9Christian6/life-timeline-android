@@ -192,6 +192,8 @@ dialog :where(input, select, textarea):not(:where([type="checkbox"], [type="radi
 .clock-exact-minute input { width: 75px; }
 
 .event-date-time { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.event-location { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+#event-directions { min-height: 44px; }
 .open-clock { flex: 0 0 42px; padding: 7px; font-size: 1.25rem; }
 @media (max-width: 400px) { .event-date-time { grid-template-columns: 1fr; } }
 

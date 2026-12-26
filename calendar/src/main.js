@@ -26,6 +26,16 @@ const login = $('#login')
 const loginError = $('#login-error')
 const editor = $('#editor')
 const form = $('#event-form')
+const eventLocation = form.elements.location
+const directions = $('#event-directions')
+function updateDirectionsButton() {
+  directions.disabled = !eventLocation.value.trim()
+}
+eventLocation.addEventListener('input', updateDirectionsButton)
+directions.addEventListener('click', () => {
+  const destination = eventLocation.value.trim()
+  if (destination) AndroidTimeline.openEventDirections(destination)
+})
 const settings = $('#settings')
 const preferencesForm = $('#preferences-form')
 const settingsMessage = $('#settings-message')
@@ -1406,6 +1416,7 @@ function openEditor(event, date = new Date(), selectedEnd = null, selectedAllDay
     $('#delete-event').hidden = true
   }
   form.elements.calendar.disabled = Boolean(event) && !copying
+  updateDirectionsButton()
   editor.showModal()
 }
 

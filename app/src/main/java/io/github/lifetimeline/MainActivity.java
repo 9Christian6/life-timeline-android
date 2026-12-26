@@ -322,6 +322,26 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> chooseDownload(new Download(name, "text/calendar", null, null, data)));
         }
 
+        @JavascriptInterface public void openEventDirections(String location) {
+            if (location == null || location.isBlank()) return;
+            Uri directions = Uri.parse("https://www.google.com/maps/dir/").buildUpon()
+                    .appendQueryParameter("api", "1")
+                    .appendQueryParameter("destination", location.strip())
+                    .appendQueryParameter("dir_action", "navigate")
+                    .build();
+            if (directions.toString().length() > 2048) {
+                toast("Use a shorter location for directions.");
+                return;
+            }
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, directions));
+                } catch (ActivityNotFoundException ignored) {
+                    toast("No app is available to open directions.");
+                }
+            });
+        }
+
         @JavascriptInterface public void syncPhotos() {
             runOnUiThread(MainActivity.this::syncPhotos);
         }
