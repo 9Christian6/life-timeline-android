@@ -56,11 +56,25 @@ public final class WalkService extends Service implements LocationListener {
     private static WalkService active;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable registrationTimeout = this::startFallback;
     private final Runnable finishAfterPause = this::onWalkingPause;
     private LocationManager locationManager;
     private NotificationManager notifications;
     private TrackStore store;
+    private DayLog dayLog;
+    private final DayLog.Visit visit = new DayLog.Visit();
+    private Location journalPrevious;
+    private long drivingUntil;
+    private boolean transportRecorded;
+
+    private void markTransport(long time) {
+        if (transportRecorded) return;
+        try {
+            store.transportStarted(time);
+            transportRecorded = true;
+        } catch (IOException error) {
+            fail("Could not save transport history", error);
+        }
+    }
     private PendingIntent transitions;
     private boolean fallback;
     private boolean classifiedWalking;
@@ -103,13 +117,14 @@ public final class WalkService extends Service implements LocationListener {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (active == this) return START_NOT_STICKY;
+        if (active == this) return START_STICKY;
 
         notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(
                 CHANNEL, "Walk detection", NotificationManager.IMPORTANCE_LOW));
         locationManager = getSystemService(LocationManager.class);
         store = new TrackStore(getFilesDir());
+        dayLog = new DayLog(getFilesDir());
         try {
             startForeground(NOTIFICATION_ID, notification("Starting walk detection…"),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
@@ -121,17 +136,13 @@ public final class WalkService extends Service implements LocationListener {
         active = this;
         enabled = true;
         walkingSinceNanos = armedAtNanos = SystemClock.elapsedRealtimeNanos();
-        if (checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)
-                == PackageManager.PERMISSION_GRANTED) {
-            registerTransitions();
-        } else {
-            startFallback();
-        }
-        return START_NOT_STICKY;
+        startFallback();
+        if (!stopped && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)
+                == PackageManager.PERMISSION_GRANTED) registerTransitions();
+        return START_STICKY;
     }
 
     private void registerTransitions() {
-        setStatus("Starting walk detection…");
         Intent delivery = new Intent(this, MotionReceiver.class)
                 .setData(Uri.parse("walk-tracker://motion/" + armedAtNanos));
         transitions = PendingIntent.getBroadcast(this, 0, delivery, PendingIntent.FLAG_MUTABLE);
@@ -143,25 +154,12 @@ public final class WalkService extends Service implements LocationListener {
                 transition(DetectedActivity.ON_BICYCLE, ActivityTransition.ACTIVITY_TRANSITION_ENTER),
                 transition(DetectedActivity.ON_BICYCLE, ActivityTransition.ACTIVITY_TRANSITION_EXIT)));
         try {
-            handler.postDelayed(registrationTimeout, 8_000);
             ActivityRecognition.getClient(this).requestActivityTransitionUpdates(request, transitions)
-                    .addOnSuccessListener(ignored -> {
-                        if (stopped) return;
-                        handler.removeCallbacks(registrationTimeout);
-                        if (!classifiedWalking) {
-                            fallback = false;
-                            pauseTrack();
-                            requestLocations(0);
-                            setStatus("Waiting for a walk");
-                        }
-                    })
                     .addOnFailureListener(error -> {
-                        handler.removeCallbacks(registrationTimeout);
                         Log.w("LocationTracker", "Activity recognition unavailable", error);
                         if (!stopped) startFallback();
                     });
         } catch (SecurityException error) {
-            handler.removeCallbacks(registrationTimeout);
             Log.w("LocationTracker", "Activity recognition unavailable", error);
             startFallback();
         }
@@ -203,21 +201,24 @@ public final class WalkService extends Service implements LocationListener {
             case DetectedActivity.ON_BICYCLE -> onBicycle = entering;
             default -> { return; }
         }
-        if (!fallback && classifiedWalking == wasWalking && usingTransport() == wasTransport) return;
+        if (classifiedWalking == wasWalking && usingTransport() == wasTransport) return;
 
-        fallback = false;
+        fallback = !classifiedWalking && !usingTransport();
         walkingSinceNanos = capturedAt;
         if (usingTransport()) {
             classifiedWalking = false;
+            markTransport(System.currentTimeMillis() - (SystemClock.elapsedRealtimeNanos() - capturedAt) / 1_000_000);
+            if (stopped) return;
             finishCandidate();
             pauseTrack();
-            setStatus("Waiting for walking after transport");
-            requestLocations(0);
+            setStatus(inVehicle ? "Driving" : "Cycling");
+            requestLocations(WALK_INTERVAL_MS);
         } else {
+            drivingUntil = 0;
+            transportRecorded = false;
             pauseTrack();
-            setStatus(classifiedWalking ? WAITING_FOR_LOCATION :
-                    candidate == null ? "Waiting for a walk" : "Paused · waiting to see if the walk resumes");
-            requestLocations(classifiedWalking ? WALK_INTERVAL_MS : 0);
+            setStatus(classifiedWalking ? WAITING_FOR_LOCATION : "Recording daily locations");
+            requestLocations(classifiedWalking ? WALK_INTERVAL_MS : IDLE_INTERVAL_MS);
         }
     }
 
@@ -228,7 +229,7 @@ public final class WalkService extends Service implements LocationListener {
     private void startFallback() {
         if (fallback || stopped || classifiedWalking || usingTransport()) return;
         fallback = true;
-        setStatus("Checking movement every 45 seconds");
+        setStatus("Recording daily locations");
         requestLocations(IDLE_INTERVAL_MS);
     }
 
@@ -264,19 +265,21 @@ public final class WalkService extends Service implements LocationListener {
 
     @Override public void onProviderEnabled(String provider) {
         if (stopped) return;
-        if (fallback) {
+        if (usingTransport()) {
+            setStatus(inVehicle ? "Driving" : "Cycling");
+        } else if (fallback) {
             requestLocations(IDLE_INTERVAL_MS);
-            setStatus("Checking movement every 45 seconds");
+            setStatus("Recording daily locations");
         } else if (classifiedWalking) {
             setStatus(WAITING_FOR_LOCATION);
         }
     }
 
     @Override public void onLocationChanged(Location fix) {
-        if (stopped || usingTransport() || (!classifiedWalking && !fallback)) return;
+        if (stopped) return;
         long ageMs = (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) / 1_000_000;
-        if (ageMs > 30_000 || fix.getElapsedRealtimeNanos() < walkingSinceNanos
-                || !fix.hasAccuracy() || fix.getAccuracy() > 30
+        if (ageMs > 30_000 || fix.getElapsedRealtimeNanos() < armedAtNanos
+                || !fix.hasAccuracy() || fix.getAccuracy() > 100
                 || !Double.isFinite(fix.getLatitude()) || !Double.isFinite(fix.getLongitude())) {
             Location movingAnchor = fallbackMoving ? lastPoint : candidateMiddle;
             if (fallback && movingAnchor != null
@@ -287,6 +290,56 @@ public final class WalkService extends Service implements LocationListener {
             return;
         }
 
+        Location prior = journalPrevious;
+        if (prior != null && elapsedMillis(prior, fix) < 5_000) return;
+        if (prior != null && elapsedMillis(prior, fix) > MAX_GAP_MS) prior = null;
+        journalPrevious = fix;
+        boolean moved = prior != null && separated(prior, fix);
+        double speed = fix.hasSpeed() ? fix.getSpeed()
+                - (fix.hasSpeedAccuracy() ? fix.getSpeedAccuracyMetersPerSecond() : 0) : 0;
+        if (moved) {
+            double meters = prior.distanceTo(fix);
+            double seconds = elapsedMillis(prior, fix) / 1000.0;
+            speed = Math.max(speed, (meters - prior.getAccuracy() - fix.getAccuracy()) / seconds);
+            if (speed < 0.4) speed = Math.min(MAX_WALK_SPEED, meters / seconds);
+        }
+        DayLog.Mode mode = DayLog.classify(inVehicle, onBicycle, classifiedWalking, speed, moved);
+        if (!usingTransport() && mode == DayLog.Mode.Driving) drivingUntil = elapsedMillis(fix) + 60_000;
+        if (!usingTransport() && elapsedMillis(fix) < drivingUntil) mode = DayLog.Mode.Driving;
+        if (prior == null && !usingTransport() && mode == DayLog.Mode.Stationary) mode = DayLog.Mode.Unknown;
+        boolean visiting = false;
+        if (prior == null || usingTransport() || mode == DayLog.Mode.Driving) visit.reset();
+        else if (fix.getAccuracy() <= 30 && visit.staying(elapsedMillis(fix), point(fix))) {
+            visiting = true;
+            mode = DayLog.Mode.Stationary;
+            pauseTrack();
+            requestLocations(IDLE_INTERVAL_MS);
+            setStatus("Recording daily locations · stopped here");
+        }
+        try {
+            dayLog.append(fix.getTime(), point(fix), fix.getAccuracy(), mode);
+        } catch (IOException error) {
+            fail("Could not save daily locations. Check device storage", error);
+            return;
+        }
+        if (usingTransport() || mode == DayLog.Mode.Driving) {
+            markTransport(fix.getTime());
+            if (stopped) return;
+            finishCandidate();
+            pauseTrack();
+            setStatus(onBicycle ? "Cycling" : "Driving");
+            requestLocations(WALK_INTERVAL_MS);
+            return;
+        }
+        transportRecorded = false;
+        if (drivingUntil != 0) {
+            drivingUntil = 0;
+            setStatus("Recording daily locations");
+            requestLocations(classifiedWalking ? WALK_INTERVAL_MS : IDLE_INTERVAL_MS);
+        }
+        if (fix.getAccuracy() > 30 || fix.getElapsedRealtimeNanos() < walkingSinceNanos) return;
+        if (visiting) return;
+        if (classifiedWalking) requestLocations(WALK_INTERVAL_MS);
         Location previous = previousFix;
         if (previous != null && elapsedMillis(previous, fix) < 5_000) return;
         if (previous != null && elapsedMillis(previous, fix) > MAX_GAP_MS) {
@@ -301,7 +354,6 @@ public final class WalkService extends Service implements LocationListener {
         previousFix = fix;
 
         if (tooFast(previous, fix)) {
-            finishCandidate();
             if (fallback) {
                 idleFallback();
             } else {
@@ -347,7 +399,7 @@ public final class WalkService extends Service implements LocationListener {
     }
 
     private void recordFallback(Location previous, Location fix) {
-        if (fallbackMoving) {
+        if (fallbackMoving && lastPoint != null) {
             if (elapsedMillis(lastPoint, fix) > FALLBACK_PAUSE_MS) {
                 idleFallback();
                 previousFix = fix;
@@ -381,7 +433,7 @@ public final class WalkService extends Service implements LocationListener {
 
     private void idleFallback() {
         pauseTrack();
-        setStatus("Checking movement every 45 seconds");
+        setStatus("Recording daily locations");
         requestLocations(IDLE_INTERVAL_MS);
     }
 
@@ -414,13 +466,14 @@ public final class WalkService extends Service implements LocationListener {
         finishCandidate();
         if (stopped) return;
         if (fallback) idleFallback();
-        else setStatus(classifiedWalking ? WAITING_FOR_LOCATION : "Waiting for a walk");
+        else if (!usingTransport()) setStatus(classifiedWalking ? WAITING_FOR_LOCATION : "Recording daily locations");
     }
 
     private void finishCandidate() {
         handler.removeCallbacks(finishAfterPause);
         WalkCandidate finished = candidate;
         candidate = null;
+        fallbackMoving = false;
         lastPoint = null;
         resumingAt = null;
         reconnecting = false;
@@ -456,7 +509,7 @@ public final class WalkService extends Service implements LocationListener {
                 .setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_walk)
-                .setContentTitle("Walk detection")
+                .setContentTitle("Daily location tracking")
                 .setContentText(message)
                 .setContentIntent(open)
                 .setOngoing(true)
