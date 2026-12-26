@@ -243,6 +243,8 @@ button.delete-confirm:enabled:hover { background: var(--danger); border-color: v
 #calendar .fc-col-header-cell-cushion { font-size: .9rem; font-weight: 600; }
 #calendar .fc-timegrid-slot { height: 30px; }
 #calendar .fc-timeGridWeek-view .fc-timegrid-slot { height: calc(30px * var(--week-slot-scale, 1)); }
+#calendar.week-zoom-compact .fc-timeGridWeek-view .fc-timegrid-slot:empty::before { content: none; }
+#calendar.week-zoom-compact .fc-timeGridWeek-view .fc-timegrid-slot-label-frame { height: 0; line-height: 1; }
 #calendar .fc-timeGridWeek-view .fc-scroller:has(.fc-timegrid-body) { touch-action: pan-y; }
 #calendar .fc-timegrid-slot-minor { border-top: 0; }
 #calendar .fc-timegrid-slot-label { border: 0; color: var(--theme-muted); font-size: .75rem; }

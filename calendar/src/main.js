@@ -387,7 +387,7 @@ const calendarGridOptions = {
   slotDuration: { minutes: slotMinutes },
   plugins: [dayGridPlugin, timeGridPlugin, interactionPlugin],
   locale: enGbLocale,
-  views: { timeGridWeek: { dayHeaderContent: ({ date }) => {
+  views: { timeGridWeek: { eventMinHeight: 10, dayHeaderContent: ({ date }) => {
     const weekday = new Intl.DateTimeFormat('en-GB', { weekday: 'short' }).format(date)
     const day = String(date.getDate()).padStart(2, '0')
     const month = String(date.getMonth() + 1).padStart(2, '0')

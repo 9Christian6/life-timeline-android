@@ -1,4 +1,6 @@
 const weekBody = '.fc-timeGridWeek-view .fc-timegrid-body'
+const minScale = 1 / 3
+const maxScale = 3
 const touchDistance = (first, second) => Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY)
 const touchCenterY = (first, second) => (first.clientY + second.clientY) / 2
 
@@ -20,7 +22,7 @@ export function enableWeekZoom(element, calendar, { onStart, onEnd }) {
 
   function scheduleZoom(grid, nextScale, anchor, y) {
     if (!pending) requestAnimationFrame(applyZoom)
-    pending = { grid, scale: Math.max(0.6, Math.min(3, nextScale)), anchor, y }
+    pending = { grid, scale: Math.max(minScale, Math.min(maxScale, nextScale)), anchor, y }
   }
 
   function applyZoom() {
@@ -30,6 +32,7 @@ export function enableWeekZoom(element, calendar, { onStart, onEnd }) {
     if (scale !== nextScale) {
       scale = nextScale
       element.style.setProperty('--week-slot-scale', scale)
+      element.classList.toggle('week-zoom-compact', scale < 0.6)
       // Rebuild FullCalendar's slot measurements while keeping the hourly labels.
       calendar.setOption('slotLabelInterval', { hours: 1 })
     }
