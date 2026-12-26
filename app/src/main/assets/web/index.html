@@ -50,7 +50,9 @@
       <p id="walk-tracking-status" role="status"></p>
       <div>
         <button id="toggle-walk-tracking" class="primary" type="button">Enable daily location tracking</button>
-        <button id="walk-tracking-settings" type="button">Manage recordings</button>
+        <button id="walk-daily-history" type="button">Daily location history</button>
+        <button id="walk-merge" type="button">Merge walks</button>
+        <button id="walk-calendar-options" type="button">Automatic calendar events</button>
       </div>
     </section>
     <div id="status" role="status">Indexing your library…</div>
@@ -121,6 +123,22 @@
       <form method="dialog"><button class="close" aria-label="Close">×</button></form>
     </header>
     <div id="detail-content"></div>
+  </dialog>
+  <dialog closedby="any" id="movement-history" aria-labelledby="movement-title">
+    <header class="detail-header">
+      <h2 id="movement-title">Daily location history</h2>
+      <form method="dialog"><button class="close" aria-label="Close history">×</button></form>
+    </header>
+    <div class="movement-body">
+      <div class="movement-controls">
+        <label>Date <select id="movement-date" disabled></select></label>
+        <button id="movement-places" type="button">Places</button>
+        <button id="movement-fit" type="button" disabled>Whole day</button>
+      </div>
+      <p id="movement-status" role="status" hidden></p>
+      <div id="movement-map" class="route-map" role="region" aria-label="Daily activity map" hidden></div>
+      <ul id="movement-activities" aria-label="Activities"></ul>
+    </div>
   </dialog>
   <dialog closedby="any" id="viewer" aria-labelledby="viewer-title">
     <header class="viewer-header">

@@ -305,6 +305,7 @@ button.delete-confirm:enabled:hover { background: var(--danger); border-color: v
     font-size: .95rem;
     font-weight: 650;
   }
+  #calendar-today { font-size: .85rem; }
   #new-event { font-size: 1.25rem; }
   .new-event-label { display: none; }
   .calendar-work-actions { margin: 0; }

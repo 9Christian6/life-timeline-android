@@ -1,9 +1,8 @@
 package io.github.lifetimeline;
 
 import android.app.Activity;
-import android.os.Bundle;
+import android.app.AlertDialog;
 import android.text.InputType;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -13,31 +12,30 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
-public final class CalDavSetupActivity extends Activity {
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+final class CalDavSetupDialog {
+    private final Activity activity;
+    private final ExecutorService worker;
+    private AlertDialog dialog;
+
+    CalDavSetupDialog(Activity activity, ExecutorService worker) {
+        this.activity = activity;
+        this.worker = worker;
+    }
     private EditText url;
     private EditText username;
     private EditText password;
-    private Button save;
     private TextView status;
 
-    @Override public void onCreate(Bundle state) {
-        super.onCreate(state);
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout form = new LinearLayout(this);
+    void show() {
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout form = new LinearLayout(activity);
         form.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+        int padding = Math.round(20 * activity.getResources().getDisplayMetrics().density);
         form.setPadding(padding, padding, padding, padding);
         scroll.addView(form);
 
-        TextView heading = new TextView(this);
-        heading.setText(R.string.caldav_direct);
-        heading.setTextSize(24);
-        heading.setAccessibilityHeading(true);
-        form.addView(heading);
-        TextView description = new TextView(this);
+        TextView description = new TextView(activity);
         description.setText(R.string.caldav_instructions);
         form.addView(description);
 
@@ -45,23 +43,23 @@ public final class CalDavSetupActivity extends Activity {
         username = field(form, R.string.caldav_username, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         password = field(form, R.string.caldav_password, InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setSaveEnabled(false);
-        CalendarExport.Setting current = CalendarExport.setting(this);
+        CalendarExport.Setting current = CalendarExport.setting(activity);
         if (current != null && current.caldav() != null) {
             url.setText(current.caldav().url());
             username.setText(current.caldav().username());
         }
-        save = new Button(this);
-        save.setText(R.string.caldav_test_enable);
-        save.setOnClickListener(view -> testAndEnable());
-        form.addView(save);
-        status = new TextView(this);
+        status = new TextView(activity);
         status.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
         form.addView(status);
-        setContentView(scroll);
+        dialog = new AlertDialog.Builder(activity).setTitle(R.string.caldav_direct)
+                .setView(scroll).setPositiveButton(R.string.caldav_test_enable, null)
+                .setNegativeButton(android.R.string.cancel, null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> testAndEnable());
     }
 
     private EditText field(LinearLayout form, int label, int variation) {
-        EditText text = new EditText(this);
+        EditText text = new EditText(activity);
         text.setInputType(InputType.TYPE_CLASS_TEXT | variation);
         text.setSingleLine(true);
         text.setHint(label);
@@ -80,18 +78,18 @@ public final class CalDavSetupActivity extends Activity {
             return;
         }
 
-        save.setEnabled(false);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
         status.setText(R.string.caldav_checking);
         worker.execute(() -> {
             try {
                 client.checkCalendar();
                 String encrypted = CalendarPassword.encrypt(entered);
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    if (CalendarExport.enableCalDav(this, client.collectionUrl(), user, encrypted)) {
+                activity.runOnUiThread(() -> {
+                    if (activity.isDestroyed() || !dialog.isShowing()) return;
+                    if (CalendarExport.enableCalDav(activity, client.collectionUrl(), user, encrypted)) {
                         password.getText().clear();
-                        Toast.makeText(this, R.string.auto_calendar_saved, Toast.LENGTH_LONG).show();
-                        finish();
+                        Toast.makeText(activity, R.string.auto_calendar_saved, Toast.LENGTH_LONG).show();
+                        dialog.dismiss();
                     } else {
                         showError(R.string.calendar_settings_failed);
                     }
@@ -101,23 +99,19 @@ public final class CalDavSetupActivity extends Activity {
                     case 401, 403 -> R.string.caldav_login_failed;
                     default -> error.retryable() ? R.string.caldav_unreachable : R.string.caldav_wrong_url;
                 };
-                runOnUiThread(() -> showError(message));
+                activity.runOnUiThread(() -> showError(message));
             } catch (IOException error) {
-                runOnUiThread(() -> showError(R.string.caldav_unreachable));
+                activity.runOnUiThread(() -> showError(R.string.caldav_unreachable));
             } catch (GeneralSecurityException error) {
-                runOnUiThread(() -> showError(R.string.calendar_settings_failed));
+                activity.runOnUiThread(() -> showError(R.string.calendar_settings_failed));
             }
         });
     }
 
     private void showError(int message) {
-        if (isFinishing() || isDestroyed()) return;
+        if (activity.isDestroyed() || !dialog.isShowing()) return;
         status.setText(message);
-        save.setEnabled(true);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
     }
 
-    @Override protected void onDestroy() {
-        worker.shutdownNow();
-        super.onDestroy();
-    }
 }

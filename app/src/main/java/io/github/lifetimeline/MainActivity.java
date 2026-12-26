@@ -53,6 +53,7 @@ public final class MainActivity extends Activity {
     private static final Pattern RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
     private static final Map<String, String> ASSETS = Map.of(
             "/", "text/html", "/style.css", "text/css", "/app.js", "text/javascript",
+            "/movement-history.js", "text/javascript",
             "/rustical.css", "text/css", "/appearance.js", "text/javascript",
             "/vendor/leaflet/leaflet.css", "text/css", "/vendor/leaflet/leaflet.js", "text/javascript");
     private static final Pattern CALENDAR_ASSET = Pattern.compile("/calendar/assets/index-[A-Za-z0-9_-]+\\.(js|css)");
@@ -63,6 +64,8 @@ public final class MainActivity extends Activity {
     private final EventNavigation eventNavigation = new EventNavigation(this);
     private CalendarAccountStore calendarAccounts;
     private CalendarUsbSetup calendarUsbSetup;
+    private WalkControls walkControls;
+    private MovementHistory movementHistory;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile TimelineLibrary library;
     private WebView web;
@@ -89,10 +92,9 @@ public final class MainActivity extends Activity {
         }
     };
     private boolean observingMedia;
-    private boolean foreground;
     private long observedWalkRevision;
     private final Runnable walkTrackingChanged = () -> {
-        web.evaluateJavascript("window.updateWalkTracking?.()", null);
+        walkControls.serviceChanged();
         if (observedWalkRevision != WalkService.savedWalkRevision) {
             observedWalkRevision = WalkService.savedWalkRevision;
             refresh();
@@ -113,6 +115,12 @@ public final class MainActivity extends Activity {
         desktop = external == null ? null : external.toPath().resolve("desktop-library.zip");
         desktopVersion = mirrorVersion();
         web = new WebView(this);
+        walkControls = new WalkControls(this, worker,
+                () -> web.evaluateJavascript("window.updateWalkTracking?.()", null), this::refresh);
+        movementHistory = new MovementHistory(this, worker,
+                points -> web.evaluateJavascript("window.focusMovementPart?.(" + points + ")", null),
+                () -> web.evaluateJavascript("window.refreshMovementHistory?.()", null));
+        CalendarExport.schedule(this);
         web.setBackgroundColor(0xfff5f7fa);
         web.getSettings().setSupportZoom(true);
         web.getSettings().setBuiltInZoomControls(true);
@@ -167,7 +175,6 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        foreground = true;
         WalkService.observers.add(walkTrackingChanged);
         walkTrackingChanged.run();
         observeMedia();
@@ -176,23 +183,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPostResume() {
         super.onPostResume();
-        resumeWalkDetection();
-    }
-
-    private void resumeWalkDetection() {
-        if (!foreground || WalkService.enabled || !WalkService.isDetectionRequested(this)
-                || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
-                    != android.content.pm.PackageManager.PERMISSION_GRANTED
-                || !getSystemService(android.location.LocationManager.class).isLocationEnabled()) return;
-        try {
-            startForegroundService(new Intent(this, WalkService.class));
-        } catch (IllegalStateException | SecurityException unavailable) {
-            // The Walks tab can start detection when location is available.
-        }
+        walkControls.resume();
     }
 
     @Override protected void onPause() {
-        foreground = false;
+        walkControls.pause();
         WalkService.observers.remove(walkTrackingChanged);
         updates.removeCallbacks(checkDesktop);
         super.onPause();
@@ -228,7 +223,7 @@ public final class MainActivity extends Activity {
     private void scan() {
         try {
             if (WalkMigration.importBackup(this, desktop == null ? null : desktop.getParent())) {
-                runOnUiThread(this::resumeWalkDetection);
+                runOnUiThread(() -> walkControls.startIfReady(false));
                 toast("Location Tracker walks imported.");
             }
         } catch (IOException | org.json.JSONException error) {
@@ -243,23 +238,34 @@ public final class MainActivity extends Activity {
 
     public final class TimelineBridge {
         @JavascriptInterface public String walkTracking() {
-            return TimelineLibrary.object("enabled", WalkService.enabled, "status", WalkService.status).toString();
+            return walkControls.status().toString();
         }
 
         @JavascriptInterface public void toggleWalkTracking() {
-            runOnUiThread(() -> {
-                if (WalkService.enabled) {
-                    WalkService.setDetectionRequested(MainActivity.this, false);
-                    stopService(new Intent(MainActivity.this, WalkService.class));
-                } else {
-                    startActivity(new Intent(MainActivity.this, WalkTrackingActivity.class)
-                            .putExtra(WalkTrackingActivity.ENABLE_DETECTION, true));
-                }
-            });
+            runOnUiThread(walkControls::toggle);
         }
 
-        @JavascriptInterface public void walkTrackingSettings() {
-            runOnUiThread(() -> startActivity(new Intent(MainActivity.this, WalkTrackingActivity.class)));
+        @JavascriptInterface public void mergeWalks() {
+            runOnUiThread(walkControls::selectWalksToMerge);
+        }
+
+        @JavascriptInterface public void walkCalendarOptions() {
+            runOnUiThread(walkControls::showCalendarOptions);
+        }
+
+        @JavascriptInterface public void movementActivity(String date, long start, long end) {
+            runOnUiThread(() -> movementHistory.openActivity(date, start, end));
+        }
+
+        @JavascriptInterface public void movementPlaces() {
+            runOnUiThread(movementHistory::showPlaces);
+        }
+
+        @JavascriptInterface public void addWalkToCalendar(String id) {
+            runOnUiThread(() -> {
+                TimelineLibrary snapshot = library;
+                if (snapshot != null) walkControls.addToCalendar(snapshot.walks.get(id));
+            });
         }
 
         @JavascriptInterface public void sources() {
@@ -436,7 +442,7 @@ public final class MainActivity extends Activity {
         if (code == PHOTOS) {
             observeMedia();
             refresh();
-        }
+        } else walkControls.permissionResult(code);
     }
 
     private void observeMedia() {
@@ -586,6 +592,8 @@ public final class MainActivity extends Activity {
         }
 
         TimelineLibrary snapshot = library;
+        if (path.equals("/api/movement")) return json(movementHistory.dates());
+        if (path.startsWith("/api/movement/")) return json(movementHistory.data(request.getUrl().getLastPathSegment()));
         if (path.equals("/api/photo-streak")) {
             var syncedDays = TimelineLibrary.readDesktopPhotoDays(desktop == null ? null : desktop.getParent());
             Object streak = snapshot != null && (!syncedDays.isEmpty() || TimelineLibrary.hasPhotoAccess(this))
@@ -606,7 +614,15 @@ public final class MainActivity extends Activity {
         if (path.startsWith("/api/day/")) return json(snapshot.day(id));
         if (path.startsWith("/api/route/")) {
             var route = snapshot.walks.get(id);
-            return route == null ? missing() : json(route.json());
+            if (route == null) return missing();
+            var data = route.json();
+            if (route.recordedLocally(getFilesDir().toPath())) {
+                try { data.put("recording_stats", walkControls.recordingStats(route)); }
+                catch (IOException | org.json.JSONException unavailable) {
+                    // The indexed map is still useful if the recording file changed after indexing.
+                }
+            }
+            return json(data);
         }
         if (path.startsWith("/route-file/")) {
             var route = snapshot.walks.get(id);

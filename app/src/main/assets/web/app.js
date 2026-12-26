@@ -3,6 +3,7 @@ import {
   colorContrast, isAppearanceStorageKey, readAccentSettings, readAppearance,
   readCalendarPreferences, themeAccent, themeFontKey, themeModeKey,
 } from './appearance.js';
+import { attachMovementHistory } from './movement-history.js';
 
 const byId = id => document.getElementById(id);
 const timeline = byId('timeline');
@@ -162,12 +163,15 @@ const walkTracking = byId('walk-tracking');
 const walkTrackingStatus = byId('walk-tracking-status');
 const walkTrackingToggle = byId('toggle-walk-tracking');
 window.updateWalkTracking = () => {
-  const { enabled, status } = JSON.parse(AndroidTimeline.walkTracking());
+  const { enabled, busy, status } = JSON.parse(AndroidTimeline.walkTracking());
   if (walkTrackingStatus.textContent !== status) walkTrackingStatus.textContent = status;
   walkTrackingToggle.textContent = enabled ? 'Stop daily location tracking' : 'Enable daily location tracking';
+  walkTrackingToggle.disabled = Boolean(busy);
 };
 walkTrackingToggle.onclick = () => AndroidTimeline.toggleWalkTracking();
-byId('walk-tracking-settings').onclick = () => AndroidTimeline.walkTrackingSettings();
+byId('walk-merge').onclick = () => AndroidTimeline.mergeWalks();
+byId('walk-calendar-options').onclick = () => AndroidTimeline.walkCalendarOptions();
+attachMovementHistory(byId('walk-daily-history'), get, formatDay);
 window.openWalks = () => {
   if (detail.open) detail.close();
   selectTimelineView('walks');
@@ -722,7 +726,7 @@ function drawRoutes(container, status, walks, reset, photos) {
   for (const path of paths) {
     L.polyline(path, { color: '#ffffff', weight: 8, opacity: 0.92, interactive: false }).addTo(map);
   }
-  const layers = walks.map(({ name, color, control, timestamps }, index) => {
+  const layers = walks.map(({ name, color, control, timestamps, recording_stats: recordingStats }, index) => {
     const path = paths[index];
     const line = L.polyline(path, { color, weight: 4, opacity: 1 }).addTo(map);
     const start = L.circleMarker(path[0][0],
@@ -730,7 +734,7 @@ function drawRoutes(container, status, walks, reset, photos) {
     const end = L.circleMarker(path.at(-1).at(-1),
       { radius: 5, color: '#fff', weight: 2, fillColor: control ? color : '#9e5337', fillOpacity: 1 }).addTo(map);
     bounds.extend(line.getBounds());
-    return { name, line, start, end, control, path, timestamps };
+    return { name, line, start, end, control, path, timestamps, recordingStats };
   });
   for (const { position: [lon, lat], media, estimated, open } of photos) {
     const label = media.name + (estimated ? ' (estimated location)' : '');
@@ -779,11 +783,11 @@ function drawRoutes(container, status, walks, reset, photos) {
     walk.end.bringToFront();
     const track = walkTrack(walk.path, walk.timestamps, map);
     positionAt = track.positionAt;
-    distanceValue.textContent = track.distance < 1000
-      ? walkMeters.format(track.distance) : walkKilometers.format(track.distance / 1000);
-    durationValue.textContent = formatWalkDuration(track.duration);
-    speedValue.textContent = track.duration > 0
-      ? walkSpeed.format(track.distance * 3600 / track.duration) : 'Unavailable';
+    distanceValue.textContent = walk.recordingStats?.distance ?? (track.distance < 1000
+      ? walkMeters.format(track.distance) : walkKilometers.format(track.distance / 1000));
+    durationValue.textContent = walk.recordingStats?.duration ?? formatWalkDuration(track.duration);
+    speedValue.textContent = walk.recordingStats?.speed ?? (track.duration > 0
+      ? walkSpeed.format(track.distance * 3600 / track.duration) : 'Unavailable');
     range.setAttribute('aria-label', walks.length > 1 ? 'Position along ' + walk.name : 'Position along the walk');
     range.value = '0';
     showPosition();
@@ -944,6 +948,15 @@ async function showDetail() {
         paragraph.append(download);
         return paragraph;
       });
+      if (route.recording_stats?.estimated) {
+        downloads.unshift(element('p', 'Duration and average speed use estimated timing for older recordings.'));
+      }
+      if (route.recording_stats?.canAddToCalendar) {
+        const calendar = element('button', 'Add to calendar');
+        calendar.type = 'button';
+        calendar.onclick = () => AndroidTimeline.addWalkToCalendar(route.id);
+        downloads.unshift(calendar);
+      }
       routeMap = renderWalkMap(content, [{ ...route, color: walkColor(0) }], downloads);
       return;
     }

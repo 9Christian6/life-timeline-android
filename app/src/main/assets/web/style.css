@@ -57,6 +57,14 @@ h1 { font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -.03em; line-height: 
 #walk-tracking { padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 #walk-tracking p { margin: 0 0 8px; }
 #walk-tracking > div { display: flex; flex-wrap: wrap; gap: 8px; }
+#movement-history { width: min(720px, 93vw); max-height: 87vh; background: var(--surface); color: var(--ink); }
+.movement-body { padding: 12px clamp(12px, 3vw, 22px) 20px; }
+.movement-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 12px; }
+.movement-controls label { display: grid; min-width: 0; }
+#movement-date { max-width: 100%; }
+#movement-map { height: clamp(180px, 36vh, 360px); }
+#movement-activities { display: grid; gap: 4px; padding: 0; margin: 12px 0 0; list-style: none; }
+#movement-activities button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; text-align: left; }
 #photo-streak {
   width: fit-content;
   margin: 9px 0 0;

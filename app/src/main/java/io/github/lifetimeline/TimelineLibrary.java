@@ -74,6 +74,12 @@ final class TimelineLibrary {
             return !parts.isEmpty();
         }
 
+        boolean recordedLocally(Path appFiles) {
+            if (isOuting()) return parts.stream().allMatch(part -> part.recordedLocally(appFiles));
+            return member == null && file != null && appFiles.resolve("walks").equals(file.getParent())
+                    && TrackStore.validName(filename);
+        }
+
         InputStream open() throws IOException {
             if (isOuting()) throw new IOException("Download the individual source recordings");
             if (member == null) return Files.newInputStream(file);
