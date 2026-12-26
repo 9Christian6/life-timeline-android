@@ -14,7 +14,10 @@ export function progress(t) {
   return 1 - (1 - t) ** 5
 }
 
-const curve = `linear(${Array.from({ length: 41 }, (_, i) => progress(i / 40).toFixed(6)).join(',')})`
+// The last 30% of the original timeline moves less than one CSS pixel
+// on a phone. Normalize the visible portion so it still ends exactly at 1.
+const visible = .7
+const curve = `linear(${Array.from({ length: 41 }, (_, i) => (progress(visible * i / 40) / progress(visible)).toFixed(6)).join(',')})`
 
 export function settleMotion(returning, dragged) {
   const easing = CSS.supports('animation-timing-function', curve)
@@ -22,5 +25,5 @@ export function settleMotion(returning, dragged) {
   // Compensate for the measured WebView handoff, which takes longer on full drags.
   const total = returning ? 450 : 580
   const frame = returning ? 1000 / 60 : Math.min(30, 18 + dragged * 30)
-  return { duration: total - frame, easing, lead: progress(frame / total) }
+  return { duration: (total - frame) * visible, easing, lead: progress(frame / total) }
 }

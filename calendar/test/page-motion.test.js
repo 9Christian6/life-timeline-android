@@ -18,17 +18,19 @@ test('page decelerates throughout the measured release and settles without overs
   }
 })
 
-test('release advances immediately and preserves the quintic tail', async () => {
+test('release ends at the destination without waiting for the imperceptible tail', async () => {
   const { settleMotion } = await import('../src/page-motion.js')
   const original = globalThis.CSS
   try {
     globalThis.CSS = { supports: () => true }
     for (const distance of [.1, .25, .4, .9]) {
-      const { duration, lead } = settleMotion(false, distance)
+      const { duration, lead, easing } = settleMotion(false, distance)
       assert.ok(lead > 0 && lead < .36)
-      assert.ok(duration > 530 && duration < 600)
-      const half = lead + (1 - lead) * progress(.5)
-      assert.ok(Math.abs(half - progress(1 - duration / 1160)) < 1e-8)
+      assert.ok(duration > 370 && duration < 400)
+      const samples = easing.slice(7, -1).split(',').map(Number)
+      assert.equal(samples[0], 0)
+      assert.equal(samples.at(-1), 1)
+      assert.ok(Math.abs(samples[20] - progress(.35)) < .003)
     }
   } finally {
     if (original === undefined) delete globalThis.CSS

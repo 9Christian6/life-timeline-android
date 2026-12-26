@@ -1,6 +1,7 @@
 import { releaseVelocity, settleMotion } from './page-motion.js'
 
-const TOUCH_SLOP = 14
+const EDGE_GUARD = 14
+const TOUCH_SLOP = 5
 const AXIS_RATIO = 1.25
 const FLICK_SPEED = .40
 const VELOCITY_WINDOW = 100
@@ -9,10 +10,6 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
 function translate(x) {
   return `translate3d(${x}px, 0, 0)`
-}
-
-function nextFrame() {
-  return new Promise(resolve => requestAnimationFrame(resolve))
 }
 
 function calendarScrollers(element) {
@@ -24,6 +21,7 @@ export function attachCalendarSwipe(element, {
 }) {
   let gesture
   let settling = false
+  let interrupt
   let revision = 0
   let preparePending = false
   const previews = new Map()
@@ -37,7 +35,9 @@ export function attachCalendarSwipe(element, {
       if (reducedMotion.matches || gesture || settling) return
       const grid = element.querySelector(':scope > .fc-view-harness')
       if (!grid?.clientWidth) return
-      const pages = [1, -1, 0].map(side => [side, previewKey(side)]).filter(([, key]) => key !== null)
+      // Keep a second page ready on each side so consecutive swipes can
+      // start before the first animation has released its preview layers.
+      const pages = [1, -1, 0, 2, -2].map(side => [side, previewKey(side)]).filter(([, key]) => key !== null)
       const needed = new Set(pages.map(([, key]) => key))
       for (const [direction, key] of pages) {
         const previous = previews.get(key)
@@ -95,57 +95,63 @@ export function attachCalendarSwipe(element, {
     }
   }
 
-  async function finish(page, direction) {
+  function finish(page, direction) {
     const target = direction ? -direction * page.width : 0
     const from = page.offset
-    let animations = []
-    let committed = false
     const hasDestination = page.previews.some(([side]) => side === direction)
+    const animations = []
+    let committed = false
     const commit = () => {
+      if (!direction || committed) return
+      committed = true
       navigate(direction)
       calendarScrollers(page.grid).forEach((scroller, i) => { scroller.scrollTop = page.scroll[i] ?? 0 })
-      committed = true
     }
-    try {
-      if (!reducedMotion.matches && page.moving && from !== target) {
-        const { duration, easing, lead } = settleMotion(!direction, Math.abs(from) / page.width)
-        // Paint the initial progress at release instead of repeating the last touch frame
-        // while the compositor starts. A quintic tail is itself a scaled quintic.
-        const first = from + (target - from) * lead
-        const options = { duration, easing, fill: 'both' }
-        const slide = (node, shift) => node.animate([
-          { transform: translate(first + shift) }, { transform: translate(target + shift) },
-        ], options)
-        animations = [
-          slide(page.surface, 0),
-          ...page.previews.map(([side, host]) => slide(host, side * page.width)),
-        ]
-        if (direction && page.surface !== page.grid && hasDestination) {
-          // Give the compositor a frame before FullCalendar lays out the new grid.
-          await animations[0].ready
-          await nextFrame()
-          commit()
-        }
-        await Promise.allSettled(animations.map(animation => animation.finished))
-      }
-      if (direction && !committed) {
-        if (animations.length && hasDestination) await nextFrame()
+
+    // Only the owner may retire its layers. A new touch can finish this page
+    // synchronously, before FullCalendar receives the next pointer sequence.
+    const complete = () => {
+      if (interrupt !== complete) return
+      interrupt = undefined
+      try {
         commit()
-        if (animations.length && hasDestination) {
-          animations[0].cancel()
-          page.surface.style.removeProperty('transform')
-          await nextFrame()
-        }
+      } finally {
+        animations.forEach(animation => animation.cancel())
+        page.surface.style.removeProperty('transform')
+        page.surface.classList.remove('calendar-swipe-visible')
+        page.grid.classList.remove('calendar-swipe-live-hidden')
+        for (const [, host] of page.previews) host.classList.remove('calendar-swipe-visible')
+        element.classList.remove('calendar-swiping')
+        settling = false
+        schedulePreviews()
       }
-    } finally {
-      animations.forEach(animation => animation.cancel())
-      page.surface.style.removeProperty('transform')
-      page.surface.classList.remove('calendar-swipe-visible')
-      page.grid.classList.remove('calendar-swipe-live-hidden')
-      for (const [, host] of page.previews) host.classList.remove('calendar-swipe-visible')
-      element.classList.remove('calendar-swiping')
-      settling = false
-      schedulePreviews()
+    }
+    interrupt = complete
+    if (reducedMotion.matches || !page.moving || from === target || (direction && !hasDestination)) {
+      complete()
+      return
+    }
+
+    const { duration, easing, lead } = settleMotion(!direction, Math.abs(from) / page.width)
+    const first = from + (target - from) * lead
+    try {
+      for (const [side, node] of [[0, page.surface], ...page.previews]) {
+        const shift = side * page.width
+        animations.push(node.animate([
+          { transform: translate(first + shift) }, { transform: translate(target + shift) },
+        ], { duration, easing, fill: 'both' }))
+      }
+      Promise.allSettled(animations.map(animation => animation.finished)).then(complete)
+      if (direction && page.surface !== page.grid) {
+        // Lay out the destination under the moving previews. Cancellation can
+        // reject ready or supersede this request before the frame runs.
+        animations[0].ready.then(() => requestAnimationFrame(() => {
+          if (interrupt === complete) commit()
+        }), complete)
+      }
+    } catch (error) {
+      complete()
+      throw error
     }
   }
 
@@ -157,22 +163,24 @@ export function attachCalendarSwipe(element, {
       return
     }
     settling = true
-    void finish(page, 0)
+    finish(page, 0)
   }
 
+  element.addEventListener('pointerdown', () => interrupt?.(), { capture: true, passive: true })
   element.addEventListener('touchstart', event => {
+    interrupt?.()
     if (gesture) cancel()
     const grid = event.target.closest('.fc-view-harness')
     if (settling || !canPage() || event.touches.length !== 1 || !grid
         || event.target.closest('button, input, select, textarea, .fc-event-selected, .fc-event-resizer')) return
     const finger = event.changedTouches[0]
     // Leave the screen edges free for system navigation.
-    if (finger.clientX < TOUCH_SLOP || finger.clientX > innerWidth - TOUCH_SLOP) return
+    if (finger.clientX < EDGE_GUARD || finger.clientX > innerWidth - EDGE_GUARD) return
     gesture = {
       grid, surface: grid, id: finger.identifier, x: finger.clientX, y: finger.clientY, time: event.timeStamp,
       samples: [{ x: finger.clientX, time: event.timeStamp }], offset: 0, previews: [],
     }
-  }, { passive: true })
+  }, { capture: true, passive: true })
 
   element.addEventListener('touchmove', event => {
     if (!gesture) return
@@ -206,12 +214,15 @@ export function attachCalendarSwipe(element, {
         const middle = previewFor(0)
         if (middle && gesture.previews.length) {
           gesture.surface = middle
-          gesture.grid.classList.add('calendar-swipe-live-hidden')
         }
         const surfaces = [[0, gesture.surface], ...gesture.previews]
-        for (const [direction, host] of surfaces) {
-          calendarScrollers(host).forEach((scroller, i) => { scroller.scrollTop = gesture.scroll[i] ?? 0 })
-          host.style.transform = translate(direction * gesture.width)
+        for (const [, host] of surfaces) {
+          if (host !== gesture.grid) calendarScrollers(host).forEach((scroller, i) => {
+            scroller.scrollTop = gesture.scroll[i] ?? 0
+          })
+        }
+        if (gesture.surface !== gesture.grid) gesture.grid.classList.add('calendar-swipe-live-hidden')
+        for (const [, host] of surfaces) {
           if (host !== gesture.grid) host.classList.add('calendar-swipe-visible')
         }
         element.classList.add('calendar-swiping')
@@ -225,8 +236,7 @@ export function attachCalendarSwipe(element, {
     }
     // Do not uncover an empty page while the idle preview cache is warming.
     const available = gesture.previews.some(([side]) => side === -Math.sign(dx))
-    const travel = Math.sign(dx) * Math.max(0, Math.abs(dx) - TOUCH_SLOP)
-    gesture.offset = available ? Math.max(-gesture.width, Math.min(travel, gesture.width)) : 0
+    gesture.offset = available ? Math.max(-gesture.width, Math.min(dx, gesture.width)) : 0
     // Touch moves are already frame-coalesced in WebView. Write only transforms here.
     if (gesture.moving) move(gesture)
   }, { capture: true, passive: false })
@@ -253,11 +263,11 @@ export function attachCalendarSwipe(element, {
     if (event.cancelable) event.preventDefault()
     // WebView can coalesce the last few touch moves into the lift event.
     if (page.moving && direction && page.previews.some(([side]) => side === direction)) {
-      page.offset = -direction * Math.min(page.width, Math.max(0, Math.abs(dx) - TOUCH_SLOP))
+      page.offset = -direction * Math.min(page.width, Math.abs(dx))
       move(page)
     }
     // Finish FullCalendar's touch handlers before swapping out the view.
-    queueMicrotask(() => { void finish(page, direction) })
+    queueMicrotask(() => finish(page, direction))
   }, { capture: true })
 
   return { isPaging: () => settling || Boolean(gesture?.locked), schedulePreviews, refreshPreviews }

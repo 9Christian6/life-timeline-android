@@ -327,9 +327,14 @@ function calendarPage(source, direction) {
   const view = source.view
   const date = new Date(view.currentStart)
   if (view.type === 'dayGridMonth') date.setMonth(date.getMonth() + direction)
-  else date.setDate(date.getDate() + direction * (view.type === 'timeGridWeek' ? 7 : 1))
-  if (direction && view.type === 'timeGridDay' && !source.getOption('weekends')) {
-    while (date.getDay() === 0 || date.getDay() === 6) date.setDate(date.getDate() + direction)
+  else if (view.type === 'timeGridWeek') date.setDate(date.getDate() + 7 * direction)
+  else {
+    const step = Math.sign(direction)
+    for (let i = 0; i < Math.abs(direction); i++) {
+      do {
+        date.setDate(date.getDate() + step)
+      } while (!source.getOption('weekends') && (date.getDay() === 0 || date.getDay() === 6))
+    }
   }
   return date
 }
