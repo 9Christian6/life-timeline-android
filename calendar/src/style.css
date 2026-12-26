@@ -106,6 +106,9 @@ body {
 .calendar-pager { position: relative; }
 .calendar-swiping { overflow: clip; }
 .calendar-swiping > .fc-view-harness, .calendar-swipe-visible { will-change: transform; }
+@media (pointer: coarse) {
+  .calendar-pager > .fc-view-harness { will-change: transform; }
+}
 .calendar-swipe-preview {
   position: absolute;
   inset-inline: 0;

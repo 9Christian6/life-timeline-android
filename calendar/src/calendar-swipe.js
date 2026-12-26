@@ -1,11 +1,12 @@
 import { releaseVelocity, settleMotion } from './page-motion.js'
 
 const EDGE_GUARD = 14
-const TOUCH_SLOP = 5
-const AXIS_RATIO = 1.25
+const TOUCH_SLOP = 4
+const AXIS_RATIO = 1.15
 const FLICK_SPEED = .40
 const VELOCITY_WINDOW = 100
 const MAX_PREVIEWS = 5
+const UNPREPARED_TRAVEL = 32
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
 function translate(x) {
@@ -59,7 +60,7 @@ export function attachCalendarSwipe(element, {
         break
       }
     }
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(prepare)
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(prepare, { timeout: 180 })
     else requestAnimationFrame(() => setTimeout(prepare, 0))
   }
 
@@ -182,26 +183,22 @@ export function attachCalendarSwipe(element, {
     // Leave the screen edges free for system navigation.
     if (finger.clientX < EDGE_GUARD || finger.clientX > innerWidth - EDGE_GUARD) return
     gesture = {
-      grid, surface: grid, id: finger.identifier, x: finger.clientX, y: finger.clientY, time: event.timeStamp,
+      grid, surface: grid, finger, x: finger.clientX, y: finger.clientY, time: event.timeStamp,
       samples: [{ x: finger.clientX, time: event.timeStamp }], offset: 0, previews: [],
     }
   }, { capture: true, passive: true })
 
-  element.addEventListener('touchmove', event => {
-    if (!gesture) return
-    const finger = event.touches[0]
-    if (event.touches.length !== 1 || finger.identifier !== gesture.id) {
-      cancel()
-      return
-    }
-    const dx = finger.clientX - gesture.x
-    const dy = finger.clientY - gesture.y
+  // WebView delivers pointer moves before the touch scroll threshold is crossed.
+  element.addEventListener('pointermove', event => {
+    if (!gesture || event.pointerType !== 'touch' || !event.isPrimary) return
+    const dx = event.clientX - gesture.x
+    const dy = event.clientY - gesture.y
     if (!gesture.locked) {
       if (!canPage()) {
         cancel()
         return
       }
-      if (Math.abs(dy) >= TOUCH_SLOP && Math.abs(dy) > Math.abs(dx)) {
+      if (Math.abs(dy) >= TOUCH_SLOP && Math.abs(dy) > Math.abs(dx) * AXIS_RATIO) {
         cancel()
         return
       }
@@ -212,6 +209,9 @@ export function attachCalendarSwipe(element, {
         return
       }
       gesture.locked = true
+      // Hand the gesture off from FullCalendar's pending tap or long press.
+      const { finger } = gesture
+      finger.target.dispatchEvent(new TouchEvent('touchcancel', { changedTouches: [finger] }))
       gesture.width = gesture.grid.clientWidth
       gesture.scroll = calendarScrollers(gesture.grid).map(scroller => scroller.scrollTop)
       if (!reducedMotion.matches) {
@@ -234,18 +234,32 @@ export function attachCalendarSwipe(element, {
         gesture.moving = true
       }
     }
-    if (event.cancelable) event.preventDefault()
     if (event.timeStamp - gesture.samples.at(-1).time >= 8) {
-      gesture.samples.push({ x: finger.clientX, time: event.timeStamp })
+      gesture.samples.push({ x: event.clientX, time: event.timeStamp })
       while (gesture.samples.length > 1 && event.timeStamp - gesture.samples[0].time > VELOCITY_WINDOW) gesture.samples.shift()
     }
-    // Do not uncover an empty page while the idle preview cache is warming.
+    // Start tracking the finger even before the neighboring page is ready.
     const available = gesture.previews.some(([side]) => side === -Math.sign(dx))
-    gesture.offset = available ? Math.max(-gesture.width, Math.min(dx, gesture.width)) : 0
-    // Touch moves are already frame-coalesced in WebView. Write only transforms here.
+    gesture.offset = available
+      ? Math.max(-gesture.width, Math.min(dx, gesture.width))
+      : dx / (1 + Math.abs(dx) / UNPREPARED_TRAVEL)
     if (gesture.moving) move(gesture)
+  }, { capture: true, passive: true })
+
+  element.addEventListener('touchmove', event => {
+    if (!gesture) return
+    if (event.touches.length !== 1 || event.touches[0].identifier !== gesture.finger.identifier) {
+      cancel()
+      return
+    }
+    if (!gesture.locked) return
+    if (event.cancelable) event.preventDefault()
+    event.stopPropagation()
   }, { capture: true, passive: false })
 
+  element.addEventListener('pointercancel', event => {
+    if (event.pointerType === 'touch' && event.isPrimary && gesture) cancel()
+  }, { capture: true, passive: true })
   element.addEventListener('touchcancel', cancel, { passive: true })
 
   element.addEventListener('touchend', event => {
@@ -262,7 +276,7 @@ export function attachCalendarSwipe(element, {
     const speed = elapsed > 0 && elapsed <= 130 ? dx / elapsed : velocity
     const flick = Math.abs(dx) >= 24 && Math.sign(dx) * speed >= FLICK_SPEED
     const farEnough = Math.abs(dx) >= Math.min(100, page.width * .32)
-    const direction = !event.touches.length && finger.identifier === page.id && (flick || farEnough)
+    const direction = !event.touches.length && finger.identifier === page.finger.identifier && (flick || farEnough)
       ? (dx < 0 ? 1 : -1) : 0
     settling = true
     if (event.cancelable) event.preventDefault()
