@@ -368,3 +368,5 @@ button.delete-confirm:enabled:hover { background: var(--danger); border-color: v
     min-height: 44px;
   }
 }
+
+#editor-pending { margin: 0; font-size: .88rem; }

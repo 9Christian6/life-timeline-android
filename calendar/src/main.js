@@ -119,6 +119,7 @@ let offlineSyncTimer
 let offlineSyncRevision = 0
 let offlineSyncRunning = false
 let pendingEvents = []
+let uploadingEvent
 let pendingSyncError = ''
 let lastConnectionCheck = 0
 let reconnectRequested = false
@@ -127,7 +128,9 @@ const pendingStatus = $('#pending-events-status')
 function updatePendingStatus() {
   pendingStatus.hidden = !pendingEvents.length
   const count = pendingEvents.length
-  pendingStatus.textContent = pendingSyncError || (count === 1 ? '1 event waiting to sync.' : `${count} events waiting to sync.`)
+  pendingStatus.textContent = pendingEvents.some(draft => draft.conflict)
+    ? 'An offline edit conflicts with the server. Open the event to review it.'
+    : pendingSyncError || (count === 1 ? '1 event waiting to sync.' : `${count} events waiting to sync.`)
 }
 
 
@@ -150,7 +153,7 @@ function useOfflineCalendar() {
   retryConnection.hidden = false
   renderCollections(offlineSnapshot?.calendars ?? [])
   showOfflineStatus(offlineSnapshot
-    ? `Offline · Saved ${lastSyncFormat.format(offlineSnapshot.savedAt)}. New events will sync when connected.`
+    ? `Offline · Saved ${lastSyncFormat.format(offlineSnapshot.savedAt)}. Event changes sync when connected.`
     : 'Offline · Open Calendar while connected to save events on this phone.')
   refreshCalendars()
 }
@@ -423,54 +426,130 @@ function updateOfflineSnapshot(account, method, path, data, etag) {
     const updated = records.filter(record => new URL(record.href, auth.server).pathname !== path)
     if (method === 'PUT') updated.push({ href: path, etag, data })
     offlineSnapshot.records.set(collection, updated)
-    saveOfflineCalendar(account, offlineSnapshot).catch(() => {
+    return saveOfflineCalendar(account, offlineSnapshot).catch(() => {
       if (connection === 'online') showOfflineStatus('Could not update the offline copy.')
     })
-    break
   }
+}
+
+function putEvent(draft, syncing = false) {
+  const condition = draft.etag ? { 'If-Match': draft.etag } : { 'If-None-Match': '*' }
+  return request(draft.href, {
+    method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', ...condition },
+    body: draft.data, syncing,
+  })
+}
+
+async function keepPendingEvent(draft) {
+  await savePendingEvent(draft)
+  if (auth && historyAccount() === draft.account) {
+    pendingEvents = [...pendingEvents.filter(item => item.href !== draft.href), draft]
+    updatePendingStatus()
+  }
+}
+
+async function forgetPendingEvent(draft) {
+  await removePendingEvent(draft.account, draft.href)
+  if (auth && historyAccount() === draft.account) {
+    pendingEvents = pendingEvents.filter(item => item.href !== draft.href)
+    updatePendingStatus()
+  }
+}
+
+async function readServerEvent(href) {
+  try {
+    const response = await request(href)
+    return { data: await response.text(), etag: response.headers.get('ETag') }
+  } catch (error) {
+    if (error.status !== 404) throw error
+  }
+}
+
+function sameEventData(remote, local) {
+  return remote && parseCalendar(remote.data).toString() === parseCalendar(local).toString()
+}
+
+async function syncEvent(draft, current) {
+  if (draft.attempted && draft.attempted !== draft.data) {
+    // An earlier save can have reached the server before its response was lost.
+    // Rebase only if the server still holds that exact earlier save.
+    const remote = await readServerEvent(draft.href)
+    if (!current()) return
+    if (remote?.etag && sameEventData(remote, draft.attempted)) {
+      draft = { ...draft, etag: remote.etag }
+    }
+  }
+  draft = { ...draft, attempted: draft.data }
+  await keepPendingEvent(draft)
+  if (!current()) return
+  let etag, recovered = false
+  try {
+    const response = await putEvent(draft, true)
+    etag = response.headers.get('ETag')
+  } catch (error) {
+    if (error.status !== 412 && !(error.status === 404 && draft.etag)) throw error
+    if (!current()) return
+    const remote = await readServerEvent(draft.href)
+    if (!current()) return
+    if (!sameEventData(remote, draft.data)) {
+      await keepPendingEvent({ ...draft, conflict: true })
+      refreshCalendars()
+      return
+    }
+    etag = remote.etag
+    recovered = true
+  }
+  if (!current()) return
+  await updateOfflineSnapshot(draft.account, 'PUT', new URL(draft.href, auth.server).pathname, draft.data, etag)
+  await forgetPendingEvent(draft)
+  if (!current()) return
+  if (!recovered) await recordEventChange(draft.href, draft.before ?? null, draft.data, etag)
+  refreshCalendars()
 }
 
 async function syncPendingEvents(account) {
   const current = () => auth && historyAccount() === account && connection === 'online'
   pendingSyncError = ''
-  for (const draft of pendingEvents) {
+  for (const { href } of pendingEvents) {
     if (!current()) return
+    const draft = pendingEvents.find(item => item.href === href)
+    if (!draft || draft.conflict || (editor.open && selectedEvent?.extendedProps.href === draft.href)
+        || (scopeDialog.open && pendingScopedEvent?.extendedProps.href === draft.href)) continue
+    uploadingEvent = draft.href
     try {
-      const response = await uploadNewEvent(draft, true)
-      if (!current()) return
-      await removePendingEvent(account, draft.href)
-      if (!current()) return
-      pendingEvents = pendingEvents.filter(item => item.href !== draft.href)
-      const etag = response.headers.get('ETag')
-      const data = response.recovered ? await response.text() : draft.data
-      if (!current()) return
-      updateOfflineSnapshot(account, 'PUT', new URL(draft.href, auth.server).pathname, data, etag)
-      if (!response.recovered) await recordEventChange(draft.href, null, data, etag)
-      refreshCalendars()
+      await syncEvent(draft, current)
     } catch (error) {
       if (!current()) return
       pendingSyncError = `Some pending events could not sync. ${error.message}`
       retryConnection.hidden = false
+    } finally {
+      uploadingEvent = undefined
     }
   }
   updatePendingStatus()
 }
 
-async function uploadNewEvent(draft, syncing = false) {
-  try {
-    return await request(draft.href, {
-      method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-None-Match': '*' },
-      body: draft.data, syncing,
-    })
-  } catch (error) {
-    if (error.status !== 412 || !syncing) throw error
-    // A previous attempt may have reached the server before the response was lost.
-    const response = await request(draft.href)
-    const data = await response.text()
-    const event = parseCalendar(data).getFirstSubcomponent('vevent')
-    if (event?.getFirstPropertyValue('uid') !== draft.uid) throw error
-    return { ...response, recovered: true }
+async function saveEditedEvent(event, collection, data) {
+  const account = historyAccount()
+  const source = event?.extendedProps
+  const href = source?.href ?? `${collection.replace(/\/?$/, '/')}${newId()}.ics`
+  const existing = pendingEvents.find(item => item.href === href)
+  if (source?.pending && !existing) throw new Error('This event just synced. Reopen it to edit the synced version')
+  const draft = existing ? { ...existing, data } : {
+    account, collection, href, data, pending: true, etag: source?.etag, before: source?.data ?? null,
   }
+  if (!existing && connection === 'online') {
+    try {
+      const response = await putEvent(draft)
+      return await recordEventChange(href, draft.before, data, response.headers.get('ETag'))
+    } catch (error) {
+      if (!error.unavailable) throw error
+      draft.attempted = data
+    }
+  }
+  await keepPendingEvent(draft)
+  if (connection === 'online') scheduleOfflineSync()
+  return ''
 }
 
 const parsedEvents = new WeakMap()
@@ -501,9 +580,11 @@ async function calendarEvents(range, search) {
   const server = auth?.server
   for (const collection of collections.filter(c => c.enabled)) {
     const records = online ? await loadEventRecords(collection.href, range) : offlineSnapshot?.records.get(collection.href) ?? []
-    const remotePaths = new Set(records.map(record => new URL(record.href, server).pathname))
-    const drafts = pendingEvents.filter(draft => draft.collection === collection.href && !remotePaths.has(new URL(draft.href, server).pathname))
-    for (const record of [...records, ...drafts]) {
+    const visibleRecords = new Map(records.map(record => [new URL(record.href, server).pathname, record]))
+    for (const draft of pendingEvents.filter(item => item.collection === collection.href)) {
+      visibleRecords.set(new URL(draft.href, server).pathname, draft)
+    }
+    for (const record of visibleRecords.values()) {
       const { href, etag, data } = record
       try {
         const parsed = parseEventRecord(record)
@@ -512,7 +593,7 @@ async function calendarEvents(range, search) {
         const add = (start, end, source = master, occurrenceId = null) => {
           const from = start.toJSDate(), to = end.toJSDate()
           if ((!online || record.pending) && range && (from >= range.end || (from < range.start && to <= range.start))) return
-          events.push({ ...eventColor(source, master), title: source.getFirstPropertyValue('summary') ?? event.summary ?? '(No title)', start: from, end: to, allDay: start.isDate, editable: online && !record.pending && !start.isDate, extendedProps: { pending: record.pending, href, etag, data, recurring, occurrenceId, eventColor: componentColor(source, master), collection: collection.href, location: source.getFirstPropertyValue('location') ?? event.location ?? '', description: source.getFirstPropertyValue('description') ?? event.description ?? '' } })
+          events.push({ ...eventColor(source, master), title: source.getFirstPropertyValue('summary') ?? event.summary ?? '(No title)', start: from, end: to, allDay: start.isDate, editable: online && !record.pending && !start.isDate, extendedProps: { pending: record.pending, conflict: record.conflict, href, etag, data, recurring, occurrenceId, eventColor: componentColor(source, master), collection: collection.href, location: source.getFirstPropertyValue('location') ?? event.location ?? '', description: source.getFirstPropertyValue('description') ?? event.description ?? '' } })
         }
         if (recurring && !search) {
           const iterator = event.iterator()
@@ -705,7 +786,8 @@ const calendar = new Calendar($('#calendar'), {
   events: (range, success, failure) => calendarSwipeEvents.load(range).then(success).catch(error => { status.textContent = error.message; failure(error) }),
   eventClick: info => {
     if (calendarSwipe.isPaging() || document.querySelector('dialog:modal')) return
-    if (connection !== 'online' || info.event.extendedProps.pending) return showOfflineEvent(info.event)
+    const { href, pending, etag } = info.event.extendedProps
+    if (href === uploadingEvent || (!pending && !etag && connection !== 'online')) return showOfflineEvent(info.event)
     if (info.event.extendedProps.recurring) chooseRecurrenceScope(info.event)
     else openEditor(info.event)
   }
@@ -1423,10 +1505,6 @@ function openEditor(event, date = new Date(), selectedEnd = null, selectedAllDay
     login.showModal()
     return
   }
-  if (event && (connection !== 'online' || event.extendedProps.pending)) {
-    showOfflineEvent(event)
-    return
-  }
   if (!collections.length) return
   copyDraft = copying ? { data: event.extendedProps.data, uid: newId() } : null
   selectedEvent = event
@@ -1439,7 +1517,14 @@ function openEditor(event, date = new Date(), selectedEnd = null, selectedAllDay
   seriesHasExceptions = false; seriesTimezoneRestricted = false; seriesFloating = false; originalSeriesAllDay = false
   form.elements.eventColor.value = themeAccent(preferences)
   $('#editor-title').textContent = event ? 'Edit event' : 'New event'
-  $('#delete-event').hidden = !event
+  const source = event?.extendedProps
+  $('#delete-event').hidden = !event || connection !== 'online' || Boolean(source.pending)
+  $('#event-menu-timer').hidden = connection !== 'online' || Boolean(source?.pending)
+  $('#editor-pending').hidden = !source?.pending || copying
+  $('#editor-pending').textContent = source?.conflict
+    ? 'The server version changed. Use Copy event to keep your changes separately, or discard the offline changes to show the server version.'
+    : 'Saved on this phone. Waiting to sync.'
+  $('#discard-offline-edit').hidden = !source?.conflict || copying
   eventOptions.open = false
   eventOptions.hidden = !event || copying
   $('#event-menu-copy').textContent = event?.extendedProps.recurring ? '⧉ Copy event series' : '⧉ Copy event'
@@ -1526,7 +1611,10 @@ form.addEventListener('submit', async event => {
     $('#editor-error').textContent = 'Edit the schedule of this time-zone-based series in a CalDAV client to preserve its time zone.'; return
   }
   if (historyBusy) { $('#editor-error').textContent = 'Wait for the current event change to finish.'; return }
-  if (selectedEvent && !selectedEvent.extendedProps.etag) { $('#editor-error').textContent = 'The server did not provide an event version.'; return }
+  if (selectedEvent && !selectedEvent.extendedProps.pending && !selectedEvent.extendedProps.etag) {
+    $('#editor-error').textContent = 'The server did not provide an event version.'
+    return
+  }
   historyBusy = true; updateHistoryButtons()
   try {
     const doc = copyDraft ? copyEventCalendar(copyDraft.data, copyDraft.uid) : selectedEvent ? parseCalendar(selectedEvent.extendedProps.data) : new ICAL.Component(['vcalendar', [], []])
@@ -1538,9 +1626,7 @@ form.addEventListener('submit', async event => {
       }
       if (eventColorChanged) Object.assign(changes, oneCalendarColorChanges(eventColorCleared ? null : form.elements.eventColor.value))
       applyScopedRecurrence(doc, { ...pendingScope, occurrenceId: selectedEvent.extendedProps.occurrenceId, originalStart: selectedEvent.start, originalEnd: selectedEvent.end, start, end, allDay, changes })
-      const data = doc.toString()
-      const response = await request(selectedEvent.extendedProps.href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-Match': selectedEvent.extendedProps.etag }, body: data })
-      const message = await recordEventChange(selectedEvent.extendedProps.href, selectedEvent.extendedProps.data, data, response.headers.get('ETag'))
+      const message = await saveEditedEvent(selectedEvent, form.elements.calendar.value, doc.toString())
       editor.close(); refreshCalendars(); status.textContent = message
       return
     }
@@ -1593,32 +1679,7 @@ form.addEventListener('submit', async event => {
         item.addPropertyWithValue('rrule', new ICAL.Recur(rule))
       }
     }
-    const data = doc.toString()
-    if (!selectedEvent) {
-      const collection = form.elements.calendar.value
-      const href = `${collection.replace(/\/?$/, '/')}${newId()}.ics`
-      const draft = { account: historyAccount(), collection, href, data, uid: item.getFirstPropertyValue('uid'), pending: true }
-      if (connection === 'online') {
-        try {
-          const response = await uploadNewEvent(draft)
-          const message = await recordEventChange(href, null, data, response.headers.get('ETag'))
-          editor.close(); refreshCalendars(); status.textContent = message
-          return
-        } catch (error) {
-          if (!error.unavailable) throw error
-        }
-      }
-      await savePendingEvent(draft)
-      pendingEvents = [...pendingEvents, draft]
-      updatePendingStatus()
-      editor.close()
-      refreshCalendars()
-      if (connection === 'online') scheduleOfflineSync()
-      return
-    }
-    const { href, etag, data: before } = selectedEvent.extendedProps
-    const response = await request(href, { method: 'PUT', headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-Match': etag }, body: data })
-    const message = await recordEventChange(href, before, data, response.headers.get('ETag'))
+    const message = await saveEditedEvent(selectedEvent, form.elements.calendar.value, doc.toString())
     editor.close(); refreshCalendars(); status.textContent = message
   } catch (error) { $('#editor-error').textContent = `${error.message}. Refresh and try again.` }
   finally { historyBusy = false; updateHistoryButtons() }
@@ -1652,6 +1713,24 @@ deleteConfirm.addEventListener('click', async () => {
     deleteCancel.disabled = false
     historyBusy = false; updateHistoryButtons()
   }
+})
+$('#discard-offline-edit').addEventListener('click', async () => {
+  const draft = pendingEvents.find(item => item.href === selectedEvent?.extendedProps.href)
+  if (!draft?.conflict || historyBusy) return
+  try {
+    historyBusy = true
+    await forgetPendingEvent(draft)
+    editor.close()
+    refreshCalendars()
+  } catch (error) {
+    $('#editor-error').textContent = error.message
+  } finally { historyBusy = false; updateHistoryButtons() }
+})
+editor.addEventListener('close', () => {
+  if (!editor.open && connection === 'online' && pendingEvents.some(draft => !draft.conflict)) scheduleOfflineSync()
+})
+scopeDialog.addEventListener('close', () => {
+  if (connection === 'online' && pendingEvents.some(draft => !draft.conflict)) scheduleOfflineSync()
 })
 $('#cancel-event').addEventListener('click', () => editor.close())
 $('#new-event').addEventListener('click', () => openEditor(null))
@@ -1693,7 +1772,7 @@ async function accountConnected(forceSync = false) {
   showOfflineStatus()
   updateAccountActions()
   refreshCalendars()
-  if (reconnected || forceSync || pendingEvents.length || !offlineSnapshot || Date.now() - offlineSnapshot.savedAt >= offlineRefreshInterval) {
+  if (reconnected || forceSync || pendingEvents.some(draft => !draft.conflict) || !offlineSnapshot || Date.now() - offlineSnapshot.savedAt >= offlineRefreshInterval) {
     scheduleOfflineSync()
   }
 }
