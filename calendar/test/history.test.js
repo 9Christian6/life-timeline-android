@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { appendHistory, completeHistory, historySize, historyTarget } from '../src/history.js'
+import { appendHistory, completeHistory, historySize, historyTarget, reconcileHistory } from '../src/history.js'
 
 const entry = (id, before, after, account = 'a') => ({ id, account, href: '/event', before, after, etag: id, undone: false })
 test('undo and redo propagate event versions through consecutive changes', () => {
@@ -28,4 +28,18 @@ test('rolling history drops oldest entries and respects UTF-8 byte limit', () =>
   assert.deepEqual(result.map(item => item.id), ['2', '3'])
   assert.ok(historySize(result) <= limit)
   assert.deepEqual(appendHistory([], entry('huge', null, '😀'.repeat(100)), 100), [])
+})
+
+test('sync assigns the server version to matching offline undo and redo entries', () => {
+  const entries = [
+    { ...entry('1', null, 'original'), pending: true },
+    { ...entry('2', 'original', 'moved'), pending: true },
+    { ...entry('3', 'moved', null), pending: true, undone: true },
+    { ...entry('4', 'moved', 'other account', 'b'), pending: true },
+  ]
+  reconcileHistory(entries, 'a', '/event', 'moved', 'server-moved')
+  assert.equal(historyTarget(entries, 'a').etag, 'server-moved')
+  assert.equal(historyTarget(entries, 'a', true).etag, 'server-moved')
+  assert.equal(entries[0].etag, '1')
+  assert.deepEqual(entries.map(item => item.pending), [false, false, false, true])
 })

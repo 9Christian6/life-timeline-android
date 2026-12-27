@@ -28,6 +28,15 @@ export function completeHistory(entries, id, redo, etag) {
   while (entries.length && historySize(entries) > HISTORY_LIMIT) entries.shift()
 }
 
+export function reconcileHistory(entries, account, href, content, etag) {
+  const matching = entries.filter(entry => entry.account === account && entry.href === href)
+  for (const entry of matching) entry.pending = false
+  const applied = matching.findLast(entry => !entry.undone)
+  const undone = matching.find(entry => entry.undone)
+  if (applied?.after === content) applied.etag = etag
+  if (undone?.before === content) undone.etag = etag
+}
+
 export function openHistory() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('rustical-event-history', 1)
