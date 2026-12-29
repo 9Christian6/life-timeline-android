@@ -745,12 +745,16 @@ const fullToolbar = { left: 'prev,next today', center: 'title', right: 'dayGridM
 const dateButton = $('#calendar-date')
 const viewButtons = [...document.querySelectorAll('[data-calendar-view]')]
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+const weekDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' })
 const calendarMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' })
 
 function updateCalendarNavigation(view) {
   const date = view.calendar.getDate()
   if (view.type === 'timeGridWeek') {
-    dateButton.textContent = shortDate.formatRange(view.currentStart, addCalendarDays(view.currentEnd, -1))
+    const end = addCalendarDays(view.currentEnd, -1)
+    const start = view.currentStart
+    const first = start.getMonth() === end.getMonth() ? start.getDate() : weekDate.format(start)
+    dateButton.textContent = first + '–' + weekDate.format(end) + ' ' + end.getFullYear()
   } else {
     dateButton.textContent = (view.type === 'dayGridMonth' ? calendarMonth : shortDate).format(date)
   }
@@ -853,13 +857,20 @@ const eventDragSnap = createPlugin({
 const weekdayFormat = new Intl.DateTimeFormat('en-GB', { weekday: 'short' })
 const calendarGridOptions = {
   slotDuration: { minutes: slotMinutes },
+  allDayContent: () => '',
+  slotLabelInterval: { hours: 1 },
   plugins: [dayGridPlugin, timeGridPlugin, interactionPlugin],
   locale: enGbLocale,
   views: { timeGridWeek: { eventMinHeight: 10, dayHeaderContent: ({ date }) => {
     const weekday = weekdayFormat.format(date)
     const day = String(date.getDate()).padStart(2, '0')
-    const month = String(date.getMonth() + 1).padStart(2, '0')
-    return `${weekday} ${day}.${month}`
+    const label = document.createElement('span')
+    label.className = 'week-heading'
+    label.textContent = weekday
+    const number = document.createElement('strong')
+    number.textContent = day
+    label.append(number)
+    return { domNodes: [label] }
   } } },
   height: '100%',
 }
