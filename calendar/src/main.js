@@ -699,10 +699,21 @@ function visibleEventRecords(collection, records) {
 async function calendarEvents(range, search) {
   const events = []
   const online = connection === 'online'
+  const account = auth && historyAccount()
+  let deadline = performance.now() + 6
+  async function yieldToInput() {
+    if (globalThis.scheduler?.yield) await globalThis.scheduler.yield()
+    else await new Promise(resolve => setTimeout(resolve, 0))
+    deadline = performance.now() + 6
+    return auth && historyAccount() === account
+  }
   for (const collection of collections.filter(c => c.enabled)) {
     const records = online && !collection.localOnly ? await loadEventRecords(collection.href, range) : offlineSnapshot?.records.get(collection.href) ?? []
     if (!auth) return []
     for (const record of visibleEventRecords(collection.href, records)) {
+      // Large offline libraries and old recurring series can otherwise block
+      // touch input for the entire range expansion.
+      if (performance.now() >= deadline && !await yieldToInput()) return []
       const { href, etag, data } = record
       try {
         const parsed = parseEventRecord(record)
@@ -718,6 +729,7 @@ async function calendarEvents(range, search) {
           let occurrence, count = 0
           while ((occurrence = iterator.next()) && count++ < 50000) {
             if (occurrence.toJSDate() >= range.end) break
+            if (count % 64 === 0 && performance.now() >= deadline && !await yieldToInput()) return []
             const details = event.getOccurrenceDetails(occurrence)
             if (details.endDate.toJSDate() > range.start) add(details.startDate, details.endDate, details.item.component, occurrence.toString())
           }
@@ -755,7 +767,7 @@ function swipeEvents() {
     const request = { time: Date.now(), events: getEvents(range) }
     ranges.delete(key)
     ranges.set(key, request)
-    if (ranges.size > 8) ranges.delete(ranges.keys().next().value)
+    if (ranges.size > 12) ranges.delete(ranges.keys().next().value)
     request.events.catch(() => { if (ranges.get(key) === request) ranges.delete(key) })
     return request.events
   }
@@ -803,7 +815,21 @@ function renderSwipePreview(host, direction, source, options, events, markDays) 
     eventsSet: markDays ? () => queueMicrotask(() => updateMonthPreview(host, preview.getEvents())) : undefined,
   })
   preview.render()
-  return { destroy: () => preview.destroy(), refresh: () => preview.refetchEvents() }
+  return {
+    destroy: () => preview.destroy(),
+    refresh: () => preview.refetchEvents(),
+    canReuse: () => source.view.type === view.type,
+    reuse(direction) {
+      const next = calendarPage(source, direction)
+      const today = new Date()
+      const showNow = view.type !== 'dayGridMonth' && next <= today &&
+        today < addCalendarDays(next, view.type === 'timeGridWeek' ? 7 : 1)
+      preview.batchRendering(() => {
+        if (preview.getOption('nowIndicator') !== showNow) preview.setOption('nowIndicator', showNow)
+        preview.gotoDate(next)
+      })
+    },
+  }
 }
 
 const calendarSwipeEvents = swipeEvents()
@@ -850,6 +876,7 @@ const calendarSwipe = attachCalendarSwipe($('#calendar'), {
   eventLongPressDelay,
 })
 const monthSwipe = attachCalendarSwipe($('#month-preview'), {
+  depth: 2,
   navigate: direction => direction > 0 ? monthPreview.next() : monthPreview.prev(),
   renderPreview: (host, direction) => renderSwipePreview(host, direction, monthPreview, monthGridOptions, monthSwipeEvents, true),
   previewKey: direction => previewKey(monthPreview, direction),

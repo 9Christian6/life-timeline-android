@@ -15,6 +15,7 @@ test('quick swipes page over events while holds, resizing and vertical scrolling
       { kind: 'event', time: 8, raw: true, dx: 2, pages: false },
       { kind: 'empty', time: 8, touchOnly: true, dx: 3, pages: true },
       { kind: 'empty', time: 50, pages: true },
+      { kind: 'empty', time: 50, wobble: true, pages: true },
       { kind: 'event', time: 350, pages: false },
       { kind: 'event', time: 600, pages: false },
       { kind: 'selected', time: 50, pages: false },
@@ -46,6 +47,9 @@ test('quick swipes page over events while holds, resizing and vertical scrolling
       })
       const finger = { clientX: 200, clientY: 200, target, identifier: 1 }
       listeners.get('touchstart')({ target, touches: [finger], changedTouches: [finger], timeStamp: 0 })
+      if (scenario.wobble) listeners.get('pointermove')({
+        pointerType: 'touch', isPrimary: true, clientX: 199, clientY: 205, timeStamp: 10,
+      })
       const position = { clientX: scenario.vertical ? 200 : 200 - (scenario.dx ?? 50), clientY: scenario.vertical ? 250 : 200 }
       if (scenario.touchOnly) {
         listeners.get('touchmove')({ touches: [{ ...finger, ...position }], timeStamp: time, stopPropagation() {} })

@@ -5,7 +5,7 @@ const TOUCH_SLOP = 2.5
 const AXIS_RATIO = 1.15
 const FLICK_SPEED = .32
 const VELOCITY_WINDOW = 100
-const MAX_PREVIEWS = 5
+const VERTICAL_SLOP = 9
 const UNPREPARED_TRAVEL = 120
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
@@ -18,7 +18,7 @@ function calendarScrollers(element) {
 }
 
 export function attachCalendarSwipe(element, {
-  navigate, renderPreview, previewKey, canPage = () => true, eventLongPressDelay = 350,
+  navigate, renderPreview, previewKey, depth = 4, canPage = () => true, eventLongPressDelay = 350,
 }) {
   let gesture
   let settling = false
@@ -27,34 +27,46 @@ export function attachCalendarSwipe(element, {
   let dataRevision = 0
   let scrollTimer
   let preparePending = false
+  let heading = 1
+  let refilling = false
+  const maxPreviews = depth * 2 + 1
+  const blocked = () => reducedMotion.matches || gesture || (settling && !refilling) || scrollTimer
   const previews = new Map()
   element.classList.add('calendar-pager')
 
   function schedulePreviews() {
-    if (preparePending || reducedMotion.matches || gesture || settling || scrollTimer) return
+    if (preparePending || blocked()) return
     preparePending = true
     const prepare = () => {
       preparePending = false
-      if (reducedMotion.matches || gesture || settling || scrollTimer) return
+      if (blocked()) return
       const grid = element.querySelector(':scope > .fc-view-harness')
       if (!grid?.clientWidth) return
-      // Keep a second page ready on each side so consecutive swipes can
-      // start before the first animation has released its preview layers.
-      const pages = [1, -1, 0, 2, -2].map(side => [side, previewKey(side)]).filter(([, key]) => key !== null)
-      const needed = new Set(pages.map(([, key]) => key))
+      // Fill the closest gaps first, favoring continued travel on a tie.
+      const sides = [heading, -heading, 0]
+      for (let i = 2; i <= depth; i++) sides.push(i * heading, -i * heading)
+      const pages = sides.map(side => [side, previewKey(side)]).filter(([, key]) => key !== null)
+      // A view change can invalidate the layout during a transition. Never
+      // recycle or refetch an animation layer until its owner releases it.
+      const free = preview => !preview.host.classList.contains('calendar-swipe-visible')
       for (const [direction, key] of pages) {
         const previous = previews.get(key)
-        if (previous?.revision === revision) {
-          if (previous.dataRevision === dataRevision) continue
-          // Keep the grid usable while fresh events load.
-          previous.dataRevision = dataRevision
-          previous.refresh()
-          schedulePreviews()
-          break
-        }
+        if (previous && !free(previous)) continue
+        if (previous?.revision === revision) continue
         if (previous) removePreview(key)
-        if (previews.size >= MAX_PREVIEWS) {
-          const unused = [...previews.keys()].find(candidate => !needed.has(candidate))
+        if (previews.size >= maxPreviews) {
+          const unused = [...previews.keys()].find(candidate =>
+            !pages.some(([, wanted]) => wanted === candidate) && free(previews.get(candidate)))
+          if (unused === undefined) return
+          const spare = previews.get(unused)
+          if (spare.revision === revision && spare.canReuse?.()) {
+            previews.delete(unused)
+            spare.reuse(direction)
+            spare.dataRevision = dataRevision
+            previews.set(key, spare)
+            schedulePreviews()
+            return
+          }
           removePreview(unused)
         }
         const host = document.createElement('div')
@@ -66,10 +78,18 @@ export function attachCalendarSwipe(element, {
         element.append(host)
         previews.set(key, { host, revision, dataRevision, ...renderPreview(host, direction) })
         schedulePreviews()
-        break
+        return
+      }
+      for (const [, key] of pages) {
+        const preview = previews.get(key)
+        if (!preview || !free(preview) || preview.dataRevision === dataRevision) continue
+        preview.dataRevision = dataRevision
+        preview.refresh()
+        schedulePreviews()
+        return
       }
     }
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(prepare, { timeout: 180 })
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(prepare, { timeout: 90 })
     else requestAnimationFrame(() => setTimeout(prepare, 0))
   }
 
@@ -102,7 +122,7 @@ export function attachCalendarSwipe(element, {
 
   // Avoid building FullCalendar views during vertical momentum scrolling.
   element.addEventListener('scroll', event => {
-    if (event.target.closest('.calendar-swipe-preview')) return
+    if (settling || event.target.closest('.calendar-swipe-preview')) return
     clearTimeout(scrollTimer)
     scrollTimer = setTimeout(() => {
       scrollTimer = undefined
@@ -129,8 +149,11 @@ export function attachCalendarSwipe(element, {
     const commit = () => {
       if (!direction || committed) return
       committed = true
+      heading = direction
       navigate(direction)
       calendarScrollers(page.grid).forEach((scroller, i) => { scroller.scrollTop = page.scroll[i] ?? 0 })
+      refilling = true
+      schedulePreviews()
     }
 
     // Only the owner may retire its layers. A new touch can finish this page
@@ -147,6 +170,7 @@ export function attachCalendarSwipe(element, {
         page.grid.classList.remove('calendar-swipe-live-hidden')
         for (const [, host] of page.previews) host.classList.remove('calendar-swipe-visible')
         element.classList.remove('calendar-swiping')
+        refilling = false
         settling = false
         schedulePreviews()
       }
@@ -225,7 +249,7 @@ export function attachCalendarSwipe(element, {
         cancel()
         return
       }
-      if (Math.abs(dy) >= TOUCH_SLOP && Math.abs(dy) > Math.abs(dx) * AXIS_RATIO) {
+      if (Math.abs(dy) >= VERTICAL_SLOP && Math.abs(dy) > Math.abs(dx) * AXIS_RATIO) {
         cancel()
         return
       }
