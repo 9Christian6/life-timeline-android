@@ -1,7 +1,7 @@
 import { releaseVelocity, settleMotion } from './page-motion.js'
 
 const EDGE_GUARD = 14
-const TOUCH_SLOP = 2.5
+const TOUCH_SLOP = 2.1
 const AXIS_RATIO = 1.15
 const FLICK_SPEED = .32
 const VELOCITY_WINDOW = 100
@@ -104,6 +104,7 @@ export function attachCalendarSwipe(element, {
     const key = previewKey(side)
     const preview = previews.get(key)
     if (preview?.revision !== revision) return null
+    if (side === 0 && (preview.dataRevision !== dataRevision || !preview.ready())) return null
     // Keep recently used weeks when the user changes directions.
     previews.delete(key)
     previews.set(key, preview)
@@ -112,6 +113,13 @@ export function attachCalendarSwipe(element, {
 
   function refreshPreviews() {
     revision++
+    schedulePreviews()
+  }
+
+  function refreshRange(range) {
+    for (const preview of previews.values()) {
+      if (preview.matches(range)) preview.dataRevision = -1
+    }
     schedulePreviews()
   }
 
@@ -181,6 +189,17 @@ export function attachCalendarSwipe(element, {
       return
     }
 
+    // Track on the actual grid, so starting a drag never swaps the content
+    // under the finger. Only a committed page turn needs a stand-in.
+    const middle = direction && previewFor(0)
+    if (middle) {
+      calendarScrollers(middle).forEach((scroller, i) => { scroller.scrollTop = page.scroll[i] ?? 0 })
+      page.surface = middle
+      middle.style.transform = translate(from)
+      middle.classList.add('calendar-swipe-visible')
+      page.grid.classList.add('calendar-swipe-live-hidden')
+      page.grid.style.removeProperty('transform')
+    }
     const { duration, easing } = settleMotion(!direction, Math.abs(target - from), Math.sign(target - from) * (page.velocity || 0))
     try {
       for (const [side, node] of [[0, page.surface], ...page.previews]) {
@@ -267,20 +286,13 @@ export function attachCalendarSwipe(element, {
       gesture.scroll = calendarScrollers(gesture.grid).map(scroller => scroller.scrollTop)
       if (!reducedMotion.matches) {
         gesture.previews = [-1, 1].map(side => [side, previewFor(side)]).filter(([, host]) => host)
-        const middle = previewFor(0)
-        if (middle && gesture.previews.length) {
-          gesture.surface = middle
-        }
-        const surfaces = [[0, gesture.surface], ...gesture.previews]
-        for (const [, host] of surfaces) {
-          if (host !== gesture.grid) calendarScrollers(host).forEach((scroller, i) => {
-            scroller.scrollTop = gesture.scroll[i] ?? 0
+        for (const [, host] of gesture.previews) {
+          calendarScrollers(host).forEach((scroller, i) => {
+            const top = gesture.scroll[i] ?? 0
+            if (scroller.scrollTop !== top) scroller.scrollTop = top
           })
         }
-        if (gesture.surface !== gesture.grid) gesture.grid.classList.add('calendar-swipe-live-hidden')
-        for (const [, host] of surfaces) {
-          if (host !== gesture.grid) host.classList.add('calendar-swipe-visible')
-        }
+        for (const [, host] of gesture.previews) host.classList.add('calendar-swipe-visible')
         element.classList.add('calendar-swiping')
         gesture.moving = true
       }
@@ -352,5 +364,5 @@ export function attachCalendarSwipe(element, {
     queueMicrotask(() => finish(page, direction))
   }, { capture: true })
 
-  return { isPaging: () => settling || Boolean(gesture?.locked), cancelPaging, schedulePreviews, refreshPreviews, refreshEvents }
+  return { isPaging: () => settling || Boolean(gesture?.locked), cancelPaging, schedulePreviews, refreshPreviews, refreshEvents, refreshRange }
 }

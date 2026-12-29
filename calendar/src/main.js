@@ -10,6 +10,7 @@ import './style.css'
 import { adjustedEndForStart, adjustedAllDayEnd, addCalendarDays } from './event-duration.js'
 import { simpleRecurrence } from './recurrence.js'
 import { copyEventCalendar } from './copy-event.js'
+import { swipeEvents } from './swipe-events.js'
 import { attachCalendarSwipe } from './calendar-swipe.js'
 import { enableWeekZoom } from './week-zoom.js'
 import { clearOfflineCalendar, readOfflineCalendar, saveOfflineCalendar, readPendingEvents, savePendingEvent, removePendingEvent } from './offline-calendar.js'
@@ -762,22 +763,6 @@ function updateCalendarNavigation(view) {
   for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.calendarView === view.type))
 }
 
-function swipeEvents() {
-  const ranges = new Map()
-  function load(range) {
-    const key = `${range.startStr}/${range.endStr}`
-    const cached = ranges.get(key)
-    if (cached && Date.now() - cached.time < 30_000) return cached.events
-    const request = { time: Date.now(), events: getEvents(range) }
-    ranges.delete(key)
-    ranges.set(key, request)
-    if (ranges.size > 12) ranges.delete(ranges.keys().next().value)
-    request.events.catch(() => { if (ranges.get(key) === request) ranges.delete(key) })
-    return request.events
-  }
-  return { load, clear: () => ranges.clear() }
-}
-
 function calendarPage(source, direction) {
   const view = source.view
   const date = new Date(view.currentStart)
@@ -802,7 +787,9 @@ function renderSwipePreview(host, direction, source, options, events, markDays) 
   const view = source.view
   const date = calendarPage(source, direction)
   const now = new Date()
+  let loading = true
   const preview = new Calendar(host, {
+    loading: busy => { loading = busy },
     ...options,
     // These pages are inert. Only the live calendar needs gesture handlers.
     plugins: options.plugins.filter(plugin => plugin !== interactionPlugin),
@@ -820,8 +807,10 @@ function renderSwipePreview(host, direction, source, options, events, markDays) 
   })
   preview.render()
   return {
+    ready: () => !loading,
     destroy: () => preview.destroy(),
     refresh: () => preview.refetchEvents(),
+    matches: range => +preview.view.activeStart === +range.start && +preview.view.activeEnd === +range.end,
     canReuse: () => source.view.type === view.type,
     reuse(direction) {
       const next = calendarPage(source, direction)
@@ -836,8 +825,17 @@ function renderSwipePreview(host, direction, source, options, events, markDays) 
   }
 }
 
-const calendarSwipeEvents = swipeEvents()
-const monthSwipeEvents = swipeEvents()
+function pageEvents(source, pager) {
+  return swipeEvents(getEvents, range => {
+    const live = source()
+    if (live && +live.view.activeStart === +range.start && +live.view.activeEnd === +range.end) {
+      live.refetchEvents()
+    }
+    pager().refreshRange(range)
+  }, error => { status.textContent = error.message })
+}
+const calendarSwipeEvents = pageEvents(() => calendar, () => calendarSwipe)
+const monthSwipeEvents = pageEvents(() => monthPreview, () => monthSwipe)
 const slotMinutes = 30
 const slotMilliseconds = slotMinutes * 60_000
 const eventLongPressDelay = 350
@@ -1080,9 +1078,11 @@ document.addEventListener('calendar-dismiss-panel', event => {
   if (dismissPanel()) event.preventDefault()
 })
 
-function refreshCalendars() {
-  calendarSwipeEvents.clear()
-  monthSwipeEvents.clear()
+function refreshCalendars(keepDisplayed = false) {
+  for (const cache of [calendarSwipeEvents, monthSwipeEvents]) {
+    if (keepDisplayed) cache.expire()
+    else cache.clear()
+  }
   calendar.refetchEvents()
   if (monthPreview) monthPreview.refetchEvents()
   calendarSwipe.refreshEvents()
@@ -2168,7 +2168,7 @@ async function accountConnected(forceSync = false) {
   retryConnection.hidden = true
   showOfflineStatus()
   updateAccountActions()
-  refreshCalendars()
+  refreshCalendars(!reconnected && !forceSync)
   if (reconnected || forceSync || pendingEvents.some(draft => !draft.conflict) || !offlineSnapshot || Date.now() - offlineSnapshot.savedAt >= offlineRefreshInterval) {
     scheduleOfflineSync(manualAccount === account ? 0 : 1200)
   }
