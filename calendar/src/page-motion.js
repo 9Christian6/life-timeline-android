@@ -19,11 +19,9 @@ export function progress(t) {
 const visible = .7
 const curve = `linear(${Array.from({ length: 41 }, (_, i) => (progress(visible * i / 40) / progress(visible)).toFixed(6)).join(',')})`
 
-export function settleMotion(returning, dragged) {
+export function settleMotion(returning) {
   const easing = CSS.supports('animation-timing-function', curve)
     ? curve : 'cubic-bezier(.22, 1, .36, 1)'
-  // Compensate for the measured WebView handoff, which takes longer on full drags.
-  const total = returning ? 450 : 580
-  const frame = returning ? 1000 / 60 : Math.min(30, 18 + dragged * 30)
-  return { duration: (total - frame) * visible, easing, lead: progress(frame / total) }
+  // Start at the finger's final position, with no synthetic advance.
+  return { duration: (returning ? 450 : 580) * visible, easing }
 }

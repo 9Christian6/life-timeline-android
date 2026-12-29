@@ -133,23 +133,16 @@ export function attachCalendarSwipe(element, {
       return
     }
 
-    const { duration, easing, lead } = settleMotion(!direction, Math.abs(from) / page.width)
-    const first = from + (target - from) * lead
+    const { duration, easing } = settleMotion(!direction)
     try {
       for (const [side, node] of [[0, page.surface], ...page.previews]) {
         const shift = side * page.width
         animations.push(node.animate([
-          { transform: translate(first + shift) }, { transform: translate(target + shift) },
+          { transform: translate(from + shift) }, { transform: translate(target + shift) },
         ], { duration, easing, fill: 'both' }))
       }
       Promise.allSettled(animations.map(animation => animation.finished)).then(complete)
-      if (direction && page.surface !== page.grid) {
-        // Lay out the destination under the moving previews. Cancellation can
-        // reject ready or supersede this request before the frame runs.
-        animations[0].ready.then(() => requestAnimationFrame(() => {
-          if (interrupt === complete) commit()
-        }), complete)
-      }
+
     } catch (error) {
       complete()
       throw error
