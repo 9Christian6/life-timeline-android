@@ -374,3 +374,12 @@ button.delete-confirm:enabled:hover { background: var(--danger); border-color: v
 .app-views, .sync-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
 .app-views button, .sync-actions button { flex: 1; padding-inline: 5px; font-size: .85rem; }
 .app-views { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+
+#conflict-review { max-height: 92dvh; overflow: auto; }
+#conflict-picker { width: 100%; }
+#conflict-review section { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+#conflict-review section:has(:checked) { border-color: var(--theme-accent); background: var(--accent-tint); }
+#conflict-review label { display: flex; align-items: center; gap: 8px; min-height: 44px; font-weight: bold; }
+#conflict-review input[type=radio] { width: auto; min-height: auto; }
+#conflict-review :is(pre, p) { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; font-size: .9rem; }
+#conflict-review summary { font-size: .85rem; }

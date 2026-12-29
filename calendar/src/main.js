@@ -128,11 +128,14 @@ let reconnectRequested = false
 const pendingStatus = $('#pending-events-status')
 
 function updatePendingStatus() {
+  const countConflicts = eventConflicts().length
+  $('#review-conflicts').hidden = !countConflicts
+  $('#review-conflicts').textContent = 'Resolve conflicts (' + countConflicts + ')'
   pendingStatus.hidden = !pendingEvents.length
   const count = pendingEvents.length
   const calendarConflict = pendingEvents.some(draft => draft.kind === 'calendar' && draft.conflict)
   pendingStatus.textContent = calendarConflict ? 'An offline calendar change conflicts with the server. Review it in Calendar settings.'
-    : pendingEvents.some(draft => draft.conflict) ? 'An offline change conflicts with the server. Open the event to review it.'
+    : pendingEvents.some(draft => draft.conflict) ? 'An offline event conflicts with the server.'
     : pendingSyncError || (count === 1 ? '1 change waiting to sync.' : `${count} changes waiting to sync.`)
 }
 
@@ -533,7 +536,7 @@ async function finishSyncedEvent(draft, current, etag) {
       const kept = entries.filter(entry => entry.account !== draft.account || entry.href !== draft.href)
       entries.splice(0, entries.length, ...kept)
     })
-    await recordEventChange(draft.href, draft.before, draft.data, etag)
+    if (draft.before !== draft.data) await recordEventChange(draft.href, draft.before, draft.data, etag)
   } else {
     await changeHistory(entries => reconcileHistory(entries, draft.account, draft.href, draft.data, etag))
   }
@@ -601,7 +604,7 @@ async function syncPendingEvents(account, manual) {
   for (const { href } of ordered) {
     if (!current()) return
     const draft = pendingEvents.find(item => item.href === href)
-    if (!draft || (draft.conflict && (!manual || draft.kind === 'calendar')) || (editor.open && selectedEvent?.extendedProps.href === draft.href)
+    if (!draft || (draft.conflict && (review.open || !manual || draft.kind === 'calendar')) || (editor.open && selectedEvent?.extendedProps.href === draft.href)
         || (scopeDialog.open && pendingScopedEvent?.extendedProps.href === draft.href)) continue
     uploadingEvent = draft.href
     try {
@@ -1926,6 +1929,141 @@ deleteConfirm.addEventListener('click', async () => {
     historyBusy = false; updateHistoryButtons()
   }
 })
+const review = $('#conflict-review')
+const picker = $('#conflict-picker')
+const reviewMessage = $('#conflict-message')
+const applyChoice = $('#apply-conflict')
+const choices = [...review.querySelectorAll('input[name="version"]')]
+let reviewed
+let savingChoice = false
+let reviewRevision = 0
+
+function eventDescription(data) {
+  if (!data) return 'Deleted'
+  try {
+    return parseCalendar(data).getAllSubcomponents('vevent').map(item => {
+      const field = name => item.getFirstPropertyValue(name)
+      const time = name => {
+        const value = field(name)
+        if (!value) return ''
+        return value.isDate ? value.toString() : value.toString().replace('T', ' ') +
+          (item.getFirstProperty(name).getParameter('tzid') ? ' ' + item.getFirstProperty(name).getParameter('tzid') : '')
+      }
+      return [field('summary') || '(No title)', [time('dtstart'), time('dtend')].filter(Boolean).join(' → '),
+        field('location'), field('description'), field('rrule')?.toString()].filter(Boolean).join('\n')
+    }).join('\n\n')
+  } catch { return data }
+}
+
+function showVersion(side, data) {
+  $('#' + side + '-summary').textContent = eventDescription(data)
+  $('#' + side + '-raw').textContent = data || ''
+  $('#' + side + '-raw').parentElement.hidden = !data
+}
+
+function eventConflicts() {
+  return pendingEvents.filter(item => item.kind !== 'calendar' && item.conflict)
+}
+
+async function compareVersions() {
+  const revision = ++reviewRevision
+  const draft = eventConflicts().find(item => item.href === picker.value)
+  reviewed = undefined
+  applyChoice.disabled = true
+  applyChoice.textContent = 'Apply'
+  for (const details of review.querySelectorAll('details')) details.open = false
+  for (const input of choices) { input.checked = false; input.disabled = true }
+  if (!draft) return review.close()
+  showVersion('phone', draft.data)
+  if (!draft.data && draft.before) $('#phone-summary').textContent = 'Deleted on phone\n' + eventDescription(draft.before)
+  showVersion('server', null)
+  $('#server-summary').textContent = 'Checking server…'
+  reviewMessage.textContent = ''
+  try {
+    if (connection !== 'online') await restoreCalendar(true)
+    if (revision !== reviewRevision || !review.open) return
+    if (!auth || historyAccount() !== draft.account || connection !== 'online') throw new Error('Reconnect and tap Reload to compare versions.')
+    if (uploadingEvent === draft.href) throw new Error('Sync in progress. Tap Reload when it finishes.')
+    const remote = await readServerEvent(draft.href)
+    if (revision !== reviewRevision || !review.open) return
+    if (!pendingEvents.includes(draft)) return openReview()
+    showVersion('server', remote?.data)
+    reviewed = { draft, remote }
+    choices[0].disabled = Boolean(remote && !remote.etag)
+    choices[1].disabled = false
+    reviewMessage.textContent = choices[0].disabled ? 'Server version tag missing. Phone changes cannot be applied safely.'
+      : 'Choose the complete version to keep. This includes all occurrences of a repeating event.'
+  } catch (error) {
+    if (revision !== reviewRevision) return
+    $('#server-summary').textContent = 'Unavailable'
+    reviewMessage.textContent = error.message
+  }
+}
+
+function openReview() {
+  setSidebarOpen(false)
+  const conflicts = eventConflicts()
+  if (!conflicts.length) { review.close(); return }
+  picker.replaceChildren(...conflicts.map((item, index) => {
+    const title = eventDescription(item.data || item.before).split('\n')[0]
+    const calendarName = collections.find(c => c.href === item.collection)?.name
+    return new Option([index + 1 + '. ' + title, calendarName].filter(Boolean).join(' · '), item.href)
+  }))
+  if (!review.open) review.showModal()
+  compareVersions()
+}
+
+$('#review-conflicts').onclick = openReview
+picker.onchange = compareVersions
+$('#reload-conflict').onclick = compareVersions
+$('#close-conflict').onclick = () => review.close()
+review.oncancel = event => { if (savingChoice) event.preventDefault() }
+review.onclose = () => { reviewRevision++; reviewed = undefined }
+for (const input of choices) input.onchange = () => {
+  if (!reviewed) return
+  const phone = choices[0].checked
+  applyChoice.textContent = phone ? (reviewed.draft.data ? 'Save phone version' : 'Delete on server')
+    : (reviewed.remote ? 'Keep server version' : 'Accept server deletion')
+  reviewMessage.textContent = phone ? 'This replaces the server version with the phone version.'
+    : 'This discards the offline change on this phone.'
+  applyChoice.disabled = false
+}
+
+applyChoice.onclick = async () => {
+  if (!reviewed || savingChoice || historyBusy) return
+  const { draft, remote } = reviewed
+  const phone = choices[0].checked
+  const current = () => auth && historyAccount() === draft.account
+  savingChoice = historyBusy = true
+  for (const control of review.querySelectorAll('button, input, select')) control.disabled = true
+  reviewMessage.textContent = 'Saving…'
+  try {
+    if (!current() || !pendingEvents.includes(draft)) throw new Error('Reload to check the latest changes.')
+    const latest = await readServerEvent(draft.href)
+    if (!current() || !pendingEvents.includes(draft) || latest?.etag !== remote?.etag || latest?.data !== remote?.data) {
+      throw new Error('The event changed. Reload and compare again.')
+    }
+    const data = phone ? draft.data : remote?.data ?? null
+    const resolved = { ...draft, data, before: remote?.data ?? null, etag: remote?.etag,
+      merged: true, conflict: false }
+    let etag = remote?.etag
+    if (phone && data !== resolved.before) {
+      const response = await writeEvent(resolved, true)
+      etag = response.headers.get('ETag')
+    }
+    await finishSyncedEvent(resolved, current, etag)
+    scheduleOfflineSync(0)
+    if (eventConflicts().length) openReview()
+    else { review.close(); AndroidTimeline.syncNotice('Event conflicts resolved.') }
+  } catch (error) {
+    reviewMessage.textContent = error.status === 412 ? 'The server version changed. Reload and compare again.' : error.message
+  } finally {
+    savingChoice = historyBusy = false
+    for (const control of [picker, $('#reload-conflict'), $('#close-conflict')]) control.disabled = false
+    updateHistoryButtons()
+  }
+}
+
 $('#discard-offline-edit').addEventListener('click', async () => {
   const draft = pendingEvents.find(item => item.href === selectedEvent?.extendedProps.href)
   if (!draft?.conflict || historyBusy) return
