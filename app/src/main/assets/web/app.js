@@ -702,7 +702,8 @@ function drawRoutes(container, status, walks, reset, photos, destinations) {
   stats.setAttribute('aria-live', 'polite');
   if (walks.length) header.append(stats);
   frame.before(header);
-  const picker = walks.length > 1 ? element('select') : null;
+  const choices = walks[0]?.choices ?? walks;
+  const picker = choices.length ? element('select') : null;
   const scrubber = element('div', '', 'walk-scrubber');
   const range = element('input');
   range.type = 'range';
@@ -812,7 +813,8 @@ function drawRoutes(container, status, walks, reset, photos, destinations) {
   function selectWalk(walk) {
     if (walk === activeWalk) return;
     activeWalk = walk;
-    if (picker) picker.selectedIndex = layers.indexOf(walk);
+    if (picker) picker.selectedIndex = choices === walks ? layers.indexOf(walk)
+      : choices.findIndex(choice => choice.id === walks[0].id);
     for (const layer of layers) {
       const active = layer === walk;
       layer.line.setStyle({ weight: active ? 6 : 4 });
@@ -863,14 +865,18 @@ function drawRoutes(container, status, walks, reset, photos, destinations) {
   }
   if (picker) {
     const nameCounts = new Map();
-    for (const walk of walks) nameCounts.set(walk.name, (nameCounts.get(walk.name) ?? 0) + 1);
-    walks.forEach(({ name }, index) => {
+    for (const walk of choices) nameCounts.set(walk.name, (nameCounts.get(walk.name) ?? 0) + 1);
+    choices.forEach(({ name }, index) => {
       picker.append(element('option', nameCounts.get(name) > 1 ? name + ' (' + (index + 1) + ')' : name));
     });
     const label = element('label', '', 'walk-picker');
-    label.append(element('span', 'Walk to scrub'), picker);
+    picker.disabled = choices.length === 1;
+    label.append(element('span', 'Walk'), picker);
     header.append(label);
-    picker.addEventListener('change', () => focusWalk(layers[picker.selectedIndex]));
+    picker.addEventListener('change', () => {
+      if (choices === walks) focusWalk(layers[picker.selectedIndex]);
+      else location.hash = 'route=' + encodeURIComponent(choices[picker.selectedIndex].id);
+    });
   }
   reset?.addEventListener('click', () => focusWalk(null, true));
   map.fitBounds(bounds, fitOptions);
@@ -1344,9 +1350,20 @@ byId('reset-appearance').addEventListener('click', () => {
   loadAppearanceFields();
 });
 
-byId('sync-photos').addEventListener('click', () => {
-  AndroidTimeline.syncPhotos();
-});
+byId('sync-all').onclick = () => AndroidTimeline.syncAll();
+window.syncCalendarNow = () => {
+  if (!calendarFrame.hasAttribute('src')) {
+    if (!JSON.parse(AndroidTimeline.savedCalendarAccount())) {
+      AndroidTimeline.syncNotice('Sign in to Calendar to merge events.');
+      return;
+    }
+    calendarFrame.src = '/calendar/';
+  }
+  const request = () => calendarFrame.contentWindow.dispatchEvent(new Event('calendar-manual-sync'));
+  if (calendarFrame.contentDocument?.getElementById('merge-events') &&
+      calendarFrame.contentDocument.readyState === 'complete') request();
+  else calendarFrame.addEventListener('load', request, { once: true });
+};
 byId('library-sources').addEventListener('click', () => AndroidTimeline.sources());
 
 document.addEventListener('click', event => {

@@ -355,8 +355,12 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> eventNavigation.open(location));
         }
 
-        @JavascriptInterface public void syncPhotos() {
-            runOnUiThread(MainActivity.this::syncPhotos);
+        @JavascriptInterface public void syncNotice(String message) {
+            toast(message);
+        }
+
+        @JavascriptInterface public void syncAll() {
+            runOnUiThread(MainActivity.this::syncAll);
         }
 
         @JavascriptInterface public void theme(String background, boolean dark) {
@@ -420,8 +424,28 @@ public final class MainActivity extends Activity {
                     && uri.getEncodedQuery() != null) ? uri : null;
     }
 
+    private void syncAll() {
+        Runnable local = () -> {
+            CalendarExport.schedule(this);
+            refresh();
+            web.evaluateJavascript("window.syncCalendarNow?.()", null);
+        };
+        if (LifeTimelineSync.configured(this)) {
+            if (connectivity.isActiveNetworkMetered()) {
+                LifeTimelineSync.confirmUpload(this, local);
+            } else {
+                LifeTimelineSync.requestOnReconnect(this);
+                toast("Library sync requested");
+                local.run();
+            }
+            return;
+        }
+        local.run();
+        toast("Journal and walk transfer requires USB sync or a paired Pi.");
+        syncPhotos();
+    }
+
     private void syncPhotos() {
-        if (LifeTimelineSync.configured(this)) { LifeTimelineSync.show(this); return; }
         Uri uri = folderSyncUri(getPreferences(MODE_PRIVATE).getString("folder-sync-link", ""));
         if (uri == null) {
             configureFolderSync();
@@ -631,7 +655,7 @@ public final class MainActivity extends Activity {
         if (path.startsWith("/api/route/")) {
             var route = snapshot.walks.get(id);
             if (route == null) return missing();
-            var data = route.json();
+            var data = snapshot.walkDetail(route);
             if (route.recordedLocally(getFilesDir().toPath())) {
                 try { data.put("recording_stats", walkControls.recordingStats(route)); }
                 catch (IOException | org.json.JSONException unavailable) {

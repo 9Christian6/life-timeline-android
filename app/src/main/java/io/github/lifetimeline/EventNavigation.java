@@ -80,9 +80,9 @@ final class EventNavigation {
 
     private void showPicker(String destination) {
         var choices = apps();
-        String[] ids = choices.keySet().toArray(String[]::new);
+        String[] ids = choices.keySet().toArray(new String[0]);
         new AlertDialog.Builder(activity).setTitle("Choose a navigation app")
-                .setItems(choices.values().toArray(String[]::new), (dialog, index) -> {
+                .setItems(choices.values().toArray(new String[0]), (dialog, index) -> {
                     if (!launch(ids[index], destination)) toast("Could not open the selected navigation app.");
                 })
                 .setNegativeButton("Cancel", null).show();

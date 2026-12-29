@@ -207,6 +207,24 @@ final class TimelineLibrary {
         }
     }
 
+    JSONObject walkDetail(Walk selected) {
+        Map<String, Walk> choices = new LinkedHashMap<>();
+        if (selected.route().dates().isEmpty()) {
+            for (Walk walk : undated) choices.put(walk.id(), walk);
+        }
+        for (LocalDate date : selected.route().dates()) {
+            for (Walk walk : walksOn(date)) choices.put(walk.id(), walk);
+        }
+        choices.putIfAbsent(selected.id(), selected);
+        JSONObject detail = selected.json();
+        try {
+            detail.put("choices", new JSONArray(choices.values().stream().map(Walk::link).collect(java.util.stream.Collectors.toList())));
+        } catch (JSONException invalid) {
+            throw new IllegalArgumentException(invalid);
+        }
+        return detail;
+    }
+
     JSONObject summary() {
         JSONArray rows = new JSONArray();
         days.forEach((date, day) -> rows.put(object("date", date.toString(),
@@ -229,7 +247,7 @@ final class TimelineLibrary {
 
     List<LocalDate> walkDates() {
         return days.entrySet().stream().filter(entry -> !entry.getValue().routes.isEmpty())
-                .map(Map.Entry::getKey).toList();
+                .map(Map.Entry::getKey).collect(java.util.stream.Collectors.toList());
     }
 
     List<Walk> walksOn(LocalDate date) {

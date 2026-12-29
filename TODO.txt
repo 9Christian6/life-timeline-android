@@ -1,0 +1,4 @@
+[x] Implement drop menu selection for walks everywhere
+[x] Make calendar take up more vertical space just as in one calendar
+[x] Implement button to automatically merge events from mobile and desktop
+[x] Implement manual sync button for everything

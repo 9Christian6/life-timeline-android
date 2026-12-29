@@ -24,11 +24,21 @@
     <section id="month-preview" aria-label="Month preview with the current week highlighted"></section>
     <aside id="calendar-sidebar" aria-label="Calendar controls" hidden>
       <div class="calendar-mobile-options">
+        <nav class="app-views" aria-label="Life Timeline">
+          <button type="button" data-app-view="timeline">Timeline</button>
+          <button type="button" data-app-view="photos">Photos</button>
+          <button type="button" data-app-view="journal">Journal</button>
+          <button type="button" data-app-view="walks">Walks</button>
+        </nav>
         <div class="calendar-view-options" aria-label="Calendar view" role="group">
           <button type="button" data-calendar-view="timeGridDay">Day</button>
           <button type="button" data-calendar-view="timeGridWeek">Week</button>
           <button type="button" data-calendar-view="dayGridMonth">Month</button>
         </div>
+      </div>
+      <div class="sync-actions">
+        <button type="button" id="merge-events">Merge events</button>
+        <button type="button" id="sync-all">Sync all</button>
       </div>
       <form id="search-form" role="search">
         <label for="search-query">Search events</label>

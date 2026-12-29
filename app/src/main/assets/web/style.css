@@ -151,7 +151,9 @@ dialog { padding: 0; }
 .walk-stats dt { color: var(--muted); font-size: .75rem; }
 .walk-stats dd { margin: 0; font-size: .9rem; font-weight: 600; white-space: nowrap; }
 .walk-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; color: var(--muted); font-size: .85rem; }
-.walk-picker select { min-width: 0; max-width: 100%; }
+.walk-picker { width: 100%; flex-wrap: nowrap; }
+.walk-picker select { flex: 1; min-width: 0; min-height: 44px; max-width: 100%; }
+.walk-picker select:disabled { opacity: 1; color: inherit; }
 .walk-map-frame { display: flex; gap: 6px; }
 .walk-map-frame .route-map { flex: 1 1 0; min-width: 0; }
 .walk-scrubber { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: 0 0 44px; padding-block: 4px; color: var(--muted); font-size: .75rem; }
@@ -223,6 +225,6 @@ dialog { padding: 0; }
 
 
 @media (max-width: 800px) {
-  .calendar-active .app-header { min-height: 0; padding: 2px 6px; }
-  .calendar-active .brand, .calendar-active .appearance-actions { display: none; }
+  body.calendar-active { grid-template-rows: minmax(0, 1fr); }
+  .calendar-active .app-header { display: none; }
 }

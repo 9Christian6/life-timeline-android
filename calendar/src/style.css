@@ -370,3 +370,7 @@ button.delete-confirm:enabled:hover { background: var(--danger); border-color: v
 }
 
 #editor-pending { margin: 0; font-size: .88rem; }
+
+.app-views, .sync-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.app-views button, .sync-actions button { flex: 1; padding-inline: 5px; font-size: .85rem; }
+.app-views { border-bottom: 1px solid var(--border); padding-bottom: 8px; }

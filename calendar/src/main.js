@@ -4,6 +4,7 @@ import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
 import interactionPlugin from '@fullcalendar/interaction'
 import ICAL from 'ical.js'
+import { mergeEvent } from './merge-event.js'
 import { parseCalendar } from './ical-calendar.js'
 import './style.css'
 import { adjustedEndForStart, adjustedAllDayEnd, addCalendarDays } from './event-duration.js'
@@ -399,6 +400,26 @@ function scheduleOfflineSync(delay = 1200) {
   }
 }
 
+let manualAccount
+function manualSync() {
+  if (!auth) {
+    AndroidTimeline.syncNotice('Sign in to Calendar to merge events.')
+    return
+  }
+  manualAccount = historyAccount()
+  AndroidTimeline.syncNotice('Checking calendar changes…')
+  restoreCalendar(true)
+}
+window.addEventListener('calendar-manual-sync', manualSync)
+$('#merge-events').onclick = () => { setSidebarOpen(false); manualSync() }
+$('#sync-all').onclick = () => { setSidebarOpen(false); AndroidTimeline.syncAll() }
+for (const button of document.querySelectorAll('[data-app-view]')) {
+  button.onclick = () => {
+    setSidebarOpen(false)
+    parent.document.querySelector('nav [data-view="' + button.dataset.appView + '"]')?.click()
+  }
+}
+
 async function syncOfflineCalendar(revision) {
   if (!auth || connection !== 'online' || revision !== offlineSyncRevision) return
   const account = historyAccount()
@@ -406,7 +427,8 @@ async function syncOfflineCalendar(revision) {
   offlineSyncRunning = true
   if (!offlineSnapshot) showOfflineStatus('Saving your calendar for offline use…')
   try {
-    await syncPendingEvents(account)
+    const manual = manualAccount === account
+    await syncPendingEvents(account, manual)
     if (!current()) return
     const calendars = serverCollections.map(collection => ({
       ...collection, enabled: collections.find(item => item.href === collection.href)?.enabled ?? collection.enabled,
@@ -422,8 +444,19 @@ async function syncOfflineCalendar(revision) {
     if (current()) {
       offlineSnapshot = snapshot
       showOfflineStatus()
+      if (manual && manualAccount === account) {
+        manualAccount = undefined
+        refreshCalendars()
+        AndroidTimeline.syncNotice(pendingEvents.length
+          ? 'Calendar refreshed. Check remaining changes in Calendar.'
+          : 'Calendar events synced.')
+      }
     }
   } catch (error) {
+    if (current() && manualAccount === account) {
+      manualAccount = undefined
+      AndroidTimeline.syncNotice('Calendar sync incomplete. Check Calendar.')
+    }
     if (current()) showOfflineStatus(offlineSnapshot
       ? 'Could not refresh the offline copy. Previously saved events remain available.'
       : 'Could not save an offline copy. Open Calendar again while connected to retry.')
@@ -494,7 +527,16 @@ async function finishSyncedEvent(draft, current, etag) {
   await updateOfflineSnapshot(draft.account, draft.data === null ? 'DELETE' : 'PUT', path, draft.data, etag)
   await forgetPendingEvent(draft)
   if (!current()) return
-  await changeHistory(entries => reconcileHistory(entries, draft.account, draft.href, draft.data, etag))
+  if (draft.merged) {
+    // Undo must restore the desktop version, never the older phone snapshot.
+    await changeHistory(entries => {
+      const kept = entries.filter(entry => entry.account !== draft.account || entry.href !== draft.href)
+      entries.splice(0, entries.length, ...kept)
+    })
+    await recordEventChange(draft.href, draft.before, draft.data, etag)
+  } else {
+    await changeHistory(entries => reconcileHistory(entries, draft.account, draft.href, draft.data, etag))
+  }
   await updateHistoryButtons()
   refreshCalendars()
 }
@@ -539,20 +581,34 @@ async function syncEvent(draft, current) {
   await finishSyncedEvent(draft, current, etag)
 }
 
-async function syncPendingEvents(account) {
+async function mergePendingEvent(draft, current) {
+  if (!draft.before || !draft.data) return draft
+  const remote = await readServerEvent(draft.href)
+  if (!current() || !remote?.etag || remote.etag === draft.etag || sameEventData(remote, draft.data)) return draft
+  const data = mergeEvent(draft.before, draft.data, remote.data)
+  if (!data) return draft
+  // Save the rebased draft before PUT so a lost response can be reconciled on retry.
+  const rebased = { ...draft, data, before: remote.data, etag: remote.etag,
+    attempted: undefined, conflict: false, merged: true }
+  await keepPendingEvent(rebased)
+  return rebased
+}
+
+async function syncPendingEvents(account, manual) {
   const current = () => auth && historyAccount() === account && connection === 'online'
   pendingSyncError = ''
   const ordered = [...pendingEvents.filter(item => item.kind === 'calendar'), ...pendingEvents.filter(item => item.kind !== 'calendar')]
   for (const { href } of ordered) {
     if (!current()) return
     const draft = pendingEvents.find(item => item.href === href)
-    if (!draft || draft.conflict || (editor.open && selectedEvent?.extendedProps.href === draft.href)
+    if (!draft || (draft.conflict && (!manual || draft.kind === 'calendar')) || (editor.open && selectedEvent?.extendedProps.href === draft.href)
         || (scopeDialog.open && pendingScopedEvent?.extendedProps.href === draft.href)) continue
     uploadingEvent = draft.href
     try {
       if (draft.kind === 'calendar') await syncCalendarChange(draft, current)
       else if (!pendingEvents.some(item => item.kind === 'calendar' && item.href === draft.collection && item.before === null)) {
-        await syncEvent(draft, current)
+        const next = manual ? await mergePendingEvent(draft, current) : draft
+        if (current() && !next.conflict) await syncEvent(next, current)
       }
     } catch (error) {
       if (!current()) return
@@ -1933,7 +1989,7 @@ async function accountConnected(forceSync = false) {
   updateAccountActions()
   refreshCalendars()
   if (reconnected || forceSync || pendingEvents.some(draft => !draft.conflict) || !offlineSnapshot || Date.now() - offlineSnapshot.savedAt >= offlineRefreshInterval) {
-    scheduleOfflineSync()
+    scheduleOfflineSync(manualAccount === account ? 0 : 1200)
   }
 }
 
@@ -1976,6 +2032,10 @@ async function restoreCalendar(forceSync = false) {
     await loadCalendars()
     await accountConnected(forceSync === true)
   } catch (error) {
+    if (manualAccount) {
+      manualAccount = undefined
+      AndroidTimeline.syncNotice('Calendar unavailable. Saved changes remain on this phone.')
+    }
     if (error.status === 401 && AndroidTimeline.forgetCalendarAccount()) {
       const account = historyAccount()
       sessionStorage.removeItem(legacyCredentialsKey)

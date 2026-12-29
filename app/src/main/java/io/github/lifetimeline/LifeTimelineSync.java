@@ -143,19 +143,25 @@ final class LifeTimelineSync {
         new AlertDialog.Builder(activity).setTitle("Pi library sync")
                 .setMessage("Walks and library metadata: " + catalog + "\n\nPhoto and video originals: " + originals
                         + "\n\nAutomatic original uploads use unmetered connections.")
-                .setPositiveButton("Sync now", (dialog, button) -> new AlertDialog.Builder(activity)
-                        .setTitle("Sync on the current connection?")
-                        .setMessage("This also uploads any pending originals. Videos can use significant mobile data.")
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton("Sync", (confirm, which) -> {
-                            JobScheduler scheduler = activity.getSystemService(JobScheduler.class);
-                            if (scheduler != null && scheduler.schedule(builder(activity, NOW).build()) == JobScheduler.RESULT_SUCCESS) {
-                                prefs(activity).edit().putString("originals-status", "Queued for the next connection").apply();
-                                Toast.makeText(activity, "Sync queued", Toast.LENGTH_SHORT).show();
-                            } else Toast.makeText(activity, "Could not queue sync", Toast.LENGTH_SHORT).show();
-                        }).show())
+                .setPositiveButton("Sync now", (dialog, button) -> confirmUpload(activity, () -> {}))
                 .setNeutralButton("Change server", (dialog, button) -> configure(activity))
                 .setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    static void confirmUpload(Activity activity, Runnable onConfirmed) {
+        new AlertDialog.Builder(activity)
+                .setTitle("Sync on the current connection?")
+                .setMessage("This also uploads pending originals. Videos can use significant mobile data.")
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Sync", (confirm, which) -> {
+                    JobScheduler scheduler = activity.getSystemService(JobScheduler.class);
+                    if (scheduler != null && (scheduler.getPendingJob(NOW) != null
+                            || scheduler.schedule(builder(activity, NOW).build()) == JobScheduler.RESULT_SUCCESS)) {
+                        prefs(activity).edit().putString("originals-status", "Queued for the next connection").apply();
+                        Toast.makeText(activity, "Library sync queued", Toast.LENGTH_SHORT).show();
+                    } else Toast.makeText(activity, "Could not queue library sync", Toast.LENGTH_SHORT).show();
+                    onConfirmed.run();
+                }).show();
     }
 
     private static String status(SharedPreferences preferences, String key, String fallback) {

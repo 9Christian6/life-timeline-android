@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Calendar</title>  <script type="module" crossorigin src="/calendar/assets/index-DgUMus0-.js"></script>
-  <link rel="stylesheet" crossorigin href="/calendar/assets/index-Boy5ohpO.css">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Calendar</title>  <script type="module" crossorigin src="/calendar/assets/index-CB05Q7BW.js"></script>
+  <link rel="stylesheet" crossorigin href="/calendar/assets/index-C7vek0Of.css">
 </head>
 <body>
   <main class="content" aria-label="Calendar">
@@ -26,11 +26,21 @@
     <section id="month-preview" aria-label="Month preview with the current week highlighted"></section>
     <aside id="calendar-sidebar" aria-label="Calendar controls" hidden>
       <div class="calendar-mobile-options">
+        <nav class="app-views" aria-label="Life Timeline">
+          <button type="button" data-app-view="timeline">Timeline</button>
+          <button type="button" data-app-view="photos">Photos</button>
+          <button type="button" data-app-view="journal">Journal</button>
+          <button type="button" data-app-view="walks">Walks</button>
+        </nav>
         <div class="calendar-view-options" aria-label="Calendar view" role="group">
           <button type="button" data-calendar-view="timeGridDay">Day</button>
           <button type="button" data-calendar-view="timeGridWeek">Week</button>
           <button type="button" data-calendar-view="dayGridMonth">Month</button>
         </div>
+      </div>
+      <div class="sync-actions">
+        <button type="button" id="merge-events">Merge events</button>
+        <button type="button" id="sync-all">Sync all</button>
       </div>
       <form id="search-form" role="search">
         <label for="search-query">Search events</label>
