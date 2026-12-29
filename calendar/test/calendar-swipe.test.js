@@ -11,6 +11,9 @@ test('quick swipes page over events while holds, resizing and vertical scrolling
     const { attachCalendarSwipe } = await import('../src/calendar-swipe.js')
     for (const scenario of [
       { kind: 'event', time: 50, pages: true },
+      { kind: 'empty', time: 8, raw: true, dx: 3, pages: true },
+      { kind: 'event', time: 8, raw: true, dx: 2, pages: false },
+      { kind: 'empty', time: 8, touchOnly: true, dx: 3, pages: true },
       { kind: 'empty', time: 50, pages: true },
       { kind: 'event', time: 350, pages: false },
       { kind: 'event', time: 600, pages: false },
@@ -34,6 +37,7 @@ test('quick swipes page over events while holds, resizing and vertical scrolling
         dispatchEvent() { cancelled = true },
       }
       const element = {
+        onpointerrawupdate: null,
         classList: { add() {} },
         addEventListener(name, callback) { listeners.set(name, callback) },
       }
@@ -42,7 +46,14 @@ test('quick swipes page over events while holds, resizing and vertical scrolling
       })
       const finger = { clientX: 200, clientY: 200, target, identifier: 1 }
       listeners.get('touchstart')({ target, touches: [finger], changedTouches: [finger], timeStamp: 0 })
-      listeners.get('pointermove')({ pointerType: 'touch', isPrimary: true, clientX: scenario.vertical ? 200 : 150, clientY: scenario.vertical ? 250 : 200, timeStamp: time })
+      const position = { clientX: scenario.vertical ? 200 : 200 - (scenario.dx ?? 50), clientY: scenario.vertical ? 250 : 200 }
+      if (scenario.touchOnly) {
+        listeners.get('touchmove')({ touches: [{ ...finger, ...position }], timeStamp: time, stopPropagation() {} })
+      } else {
+        const motion = { pointerType: 'touch', isPrimary: true, ...position, timeStamp: time }
+        listeners.get(scenario.raw ? 'pointerrawupdate' : 'pointermove')(motion)
+        if (scenario.raw) listeners.get('pointermove')({ ...motion, clientX: 120, timeStamp: time - 1 })
+      }
       assert.equal(pager.isPaging(), pages, JSON.stringify(scenario))
       assert.equal(cancelled, pages, JSON.stringify(scenario))
     }

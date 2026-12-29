@@ -23,9 +23,11 @@ test('release ends at the destination without waiting for the imperceptible tail
   const original = globalThis.CSS
   try {
     globalThis.CSS = { supports: () => true }
-    for (const distance of [.1, .25, .4, .9]) {
-      const { duration, easing } = settleMotion(false)
-      assert.equal(duration, 406)
+    for (const distance of [10, 90, 160, 340]) {
+      const { duration, easing } = settleMotion(false, distance, 0)
+      assert.ok(duration <= 230 && duration >= 85)
+      assert.ok(settleMotion(false, distance, 2).duration < duration)
+      assert.ok(settleMotion(true, distance, 0).duration <= 155)
       const samples = easing.slice(7, -1).split(',').map(Number)
       assert.equal(samples[0], 0)
       assert.equal(samples.at(-1), 1)

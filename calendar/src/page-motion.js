@@ -8,8 +8,7 @@ export function releaseVelocity(samples, x, time) {
   return dt < 8 ? 0 : (x - first.x) / dt
 }
 
-// A page travels about 60% of the remaining distance in the first 100 ms,
-// 87% by 200 ms, then coasts into alignment. Sample once for the compositor.
+// Sample a decelerating curve once for the compositor.
 export function progress(t) {
   return 1 - (1 - t) ** 5
 }
@@ -19,9 +18,12 @@ export function progress(t) {
 const visible = .7
 const curve = `linear(${Array.from({ length: 41 }, (_, i) => (progress(visible * i / 40) / progress(visible)).toFixed(6)).join(',')})`
 
-export function settleMotion(returning) {
+export function settleMotion(returning, remaining, velocity) {
   const easing = CSS.supports('animation-timing-function', curve)
     ? curve : 'cubic-bezier(.22, 1, .36, 1)'
   // Start at the finger's final position, with no synthetic advance.
-  return { duration: (returning ? 450 : 580) * visible, easing }
+  // Short drags back to origin and quick flicks should finish sooner.
+  const base = Math.min(returning ? 155 : 230, 90 + remaining * .48)
+  const duration = Math.round(Math.max(85, base / (1 + Math.max(0, velocity) * .32)))
+  return { duration, easing }
 }

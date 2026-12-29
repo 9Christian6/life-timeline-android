@@ -1,12 +1,12 @@
 import { releaseVelocity, settleMotion } from './page-motion.js'
 
 const EDGE_GUARD = 14
-const TOUCH_SLOP = 4
+const TOUCH_SLOP = 2.5
 const AXIS_RATIO = 1.15
-const FLICK_SPEED = .40
+const FLICK_SPEED = .32
 const VELOCITY_WINDOW = 100
 const MAX_PREVIEWS = 5
-const UNPREPARED_TRAVEL = 32
+const UNPREPARED_TRAVEL = 120
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
 function translate(x) {
@@ -24,16 +24,18 @@ export function attachCalendarSwipe(element, {
   let settling = false
   let interrupt
   let revision = 0
+  let dataRevision = 0
+  let scrollTimer
   let preparePending = false
   const previews = new Map()
   element.classList.add('calendar-pager')
 
   function schedulePreviews() {
-    if (preparePending || reducedMotion.matches || gesture || settling) return
+    if (preparePending || reducedMotion.matches || gesture || settling || scrollTimer) return
     preparePending = true
     const prepare = () => {
       preparePending = false
-      if (reducedMotion.matches || gesture || settling) return
+      if (reducedMotion.matches || gesture || settling || scrollTimer) return
       const grid = element.querySelector(':scope > .fc-view-harness')
       if (!grid?.clientWidth) return
       // Keep a second page ready on each side so consecutive swipes can
@@ -42,7 +44,14 @@ export function attachCalendarSwipe(element, {
       const needed = new Set(pages.map(([, key]) => key))
       for (const [direction, key] of pages) {
         const previous = previews.get(key)
-        if (previous?.revision === revision) continue
+        if (previous?.revision === revision) {
+          if (previous.dataRevision === dataRevision) continue
+          // Keep the grid usable while fresh events load.
+          previous.dataRevision = dataRevision
+          previous.refresh()
+          schedulePreviews()
+          break
+        }
         if (previous) removePreview(key)
         if (previews.size >= MAX_PREVIEWS) {
           const unused = [...previews.keys()].find(candidate => !needed.has(candidate))
@@ -55,7 +64,7 @@ export function attachCalendarSwipe(element, {
         host.style.top = `${grid.offsetTop}px`
         host.style.height = `${grid.offsetHeight}px`
         element.append(host)
-        previews.set(key, { host, revision, destroy: renderPreview(host, direction) })
+        previews.set(key, { host, revision, dataRevision, ...renderPreview(host, direction) })
         schedulePreviews()
         break
       }
@@ -85,6 +94,21 @@ export function attachCalendarSwipe(element, {
     revision++
     schedulePreviews()
   }
+
+  function refreshEvents() {
+    dataRevision++
+    schedulePreviews()
+  }
+
+  // Avoid building FullCalendar views during vertical momentum scrolling.
+  element.addEventListener('scroll', event => {
+    if (event.target.closest('.calendar-swipe-preview')) return
+    clearTimeout(scrollTimer)
+    scrollTimer = setTimeout(() => {
+      scrollTimer = undefined
+      schedulePreviews()
+    }, 100)
+  }, { capture: true, passive: true })
 
   new ResizeObserver(refreshPreviews).observe(element)
   reducedMotion.addEventListener('change', refreshPreviews)
@@ -133,7 +157,7 @@ export function attachCalendarSwipe(element, {
       return
     }
 
-    const { duration, easing } = settleMotion(!direction)
+    const { duration, easing } = settleMotion(!direction, Math.abs(target - from), Math.sign(target - from) * (page.velocity || 0))
     try {
       for (const [side, node] of [[0, page.surface], ...page.previews]) {
         const shift = side * page.width
@@ -188,8 +212,12 @@ export function attachCalendarSwipe(element, {
   }, { capture: true, passive: true })
 
   // WebView delivers pointer moves before the touch scroll threshold is crossed.
-  element.addEventListener('pointermove', event => {
-    if (!gesture || event.pointerType !== 'touch' || !event.isPrimary) return
+  function track(event) {
+    if (!gesture || event.timeStamp < gesture.lastMove) return
+    if (gesture.lastX === event.clientX && gesture.lastY === event.clientY) return
+    gesture.lastMove = event.timeStamp
+    gesture.lastX = event.clientX
+    gesture.lastY = event.clientY
     const dx = event.clientX - gesture.x
     const dy = event.clientY - gesture.y
     if (!gesture.locked) {
@@ -243,7 +271,16 @@ export function attachCalendarSwipe(element, {
       ? Math.max(-gesture.width, Math.min(dx, gesture.width))
       : dx / (1 + Math.abs(dx) / UNPREPARED_TRAVEL)
     if (gesture.moving) move(gesture)
-  }, { capture: true, passive: true })
+  }
+
+  // WebView can deliver raw samples before its frame-aligned pointermove.
+  // Never replay an older coalesced position over a newer raw sample.
+  function pointerMotion(event) {
+    if (event.pointerType === 'touch' && event.isPrimary) track(event)
+  }
+  const motionOptions = { capture: true, passive: true }
+  if ('onpointerrawupdate' in element) element.addEventListener('pointerrawupdate', pointerMotion, motionOptions)
+  element.addEventListener('pointermove', pointerMotion, motionOptions)
 
   element.addEventListener('touchmove', event => {
     if (!gesture) return
@@ -251,7 +288,9 @@ export function attachCalendarSwipe(element, {
       cancel()
       return
     }
-    if (!gesture.locked) return
+    const finger = event.touches[0]
+    track({ clientX: finger.clientX, clientY: finger.clientY, timeStamp: event.timeStamp })
+    if (!gesture?.locked) return
     if (event.cancelable) event.preventDefault()
     event.stopPropagation()
   }, { capture: true, passive: false })
@@ -273,8 +312,9 @@ export function attachCalendarSwipe(element, {
     const velocity = releaseVelocity(page.samples, finger.clientX, event.timeStamp)
     const elapsed = event.timeStamp - page.time
     const speed = elapsed > 0 && elapsed <= 130 ? dx / elapsed : velocity
-    const flick = Math.abs(dx) >= 24 && Math.sign(dx) * speed >= FLICK_SPEED
-    const farEnough = Math.abs(dx) >= Math.min(100, page.width * .32)
+    page.velocity = speed
+    const flick = Math.abs(dx) >= 16 && Math.sign(dx) * speed >= FLICK_SPEED
+    const farEnough = Math.abs(dx) >= Math.min(76, page.width * .22)
     const direction = !event.touches.length && finger.identifier === page.finger.identifier && (flick || farEnough)
       ? (dx < 0 ? 1 : -1) : 0
     settling = true
@@ -288,5 +328,5 @@ export function attachCalendarSwipe(element, {
     queueMicrotask(() => finish(page, direction))
   }, { capture: true })
 
-  return { isPaging: () => settling || Boolean(gesture?.locked), cancelPaging, schedulePreviews, refreshPreviews }
+  return { isPaging: () => settling || Boolean(gesture?.locked), cancelPaging, schedulePreviews, refreshPreviews, refreshEvents }
 }

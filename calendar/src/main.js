@@ -788,6 +788,8 @@ function renderSwipePreview(host, direction, source, options, events, markDays) 
   const now = new Date()
   const preview = new Calendar(host, {
     ...options,
+    // These pages are inert. Only the live calendar needs gesture handlers.
+    plugins: options.plugins.filter(plugin => plugin !== interactionPlugin),
     initialDate: date,
     initialView: view.type,
     firstDay: source.getOption('firstDay'),
@@ -801,7 +803,7 @@ function renderSwipePreview(host, direction, source, options, events, markDays) 
     eventsSet: markDays ? () => queueMicrotask(() => updateMonthPreview(host, preview.getEvents())) : undefined,
   })
   preview.render()
-  return () => preview.destroy()
+  return { destroy: () => preview.destroy(), refresh: () => preview.refetchEvents() }
 }
 
 const calendarSwipeEvents = swipeEvents()
@@ -822,12 +824,13 @@ const eventDragSnap = createPlugin({
     }
   }],
 })
+const weekdayFormat = new Intl.DateTimeFormat('en-GB', { weekday: 'short' })
 const calendarGridOptions = {
   slotDuration: { minutes: slotMinutes },
   plugins: [dayGridPlugin, timeGridPlugin, interactionPlugin],
   locale: enGbLocale,
   views: { timeGridWeek: { eventMinHeight: 10, dayHeaderContent: ({ date }) => {
-    const weekday = new Intl.DateTimeFormat('en-GB', { weekday: 'short' }).format(date)
+    const weekday = weekdayFormat.format(date)
     const day = String(date.getDate()).padStart(2, '0')
     const month = String(date.getMonth() + 1).padStart(2, '0')
     return `${weekday} ${day}.${month}`
@@ -1044,8 +1047,8 @@ function refreshCalendars() {
   monthSwipeEvents.clear()
   calendar.refetchEvents()
   if (monthPreview) monthPreview.refetchEvents()
-  calendarSwipe.refreshPreviews()
-  monthSwipe.refreshPreviews()
+  calendarSwipe.refreshEvents()
+  monthSwipe.refreshEvents()
 }
 
 function updateMonthPreview(host = $('#month-preview'), events = monthPreview?.getEvents()) {
@@ -1365,6 +1368,8 @@ preferencesForm.addEventListener('submit', event => {
   }
   localStorage.setItem(calendarPreferencesKey, JSON.stringify(preferences))
   applyCalendarAccent()
+  calendarSwipe.refreshPreviews()
+  monthSwipe.refreshPreviews()
   calendar.setOption('firstDay', preferences.firstDay)
   monthPreview.setOption('firstDay', preferences.firstDay)
   updateMonthPreview()
