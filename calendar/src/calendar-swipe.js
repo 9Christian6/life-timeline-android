@@ -142,6 +142,12 @@ export function attachCalendarSwipe(element, {
         ], { duration, easing, fill: 'both' }))
       }
       Promise.allSettled(animations.map(animation => animation.finished)).then(complete)
+      if (direction && page.surface !== page.grid) {
+        // Prepare the live grid before the next touch can target its events.
+        animations[0].ready.then(() => requestAnimationFrame(() => {
+          if (interrupt === complete) commit()
+        }), complete)
+      }
 
     } catch (error) {
       complete()
@@ -171,7 +177,7 @@ export function attachCalendarSwipe(element, {
     if (gesture) cancel()
     const grid = event.target.closest('.fc-view-harness')
     if (settling || !canPage() || event.touches.length !== 1 || !grid
-        || event.target.closest('button, input, select, textarea, .fc-event-selected, .fc-event-resizer')) return
+        || event.target.closest('button, input, select, textarea, .fc-event, .fc-event-resizer')) return
     const finger = event.changedTouches[0]
     // Leave the screen edges free for system navigation.
     if (finger.clientX < EDGE_GUARD || finger.clientX > innerWidth - EDGE_GUARD) return

@@ -821,6 +821,8 @@ const calendar = new Calendar($('#calendar'), {
     draggingEvent = false
     dragSnapOffset = 0
   },
+  eventResizeStart: () => { draggingEvent = true },
+  eventResizeStop: () => { draggingEvent = false },
   navLinks: true,
   navLinkDayClick: date => { if (!calendarSwipe.isPaging()) calendar.changeView('timeGridDay', date) },
   eventAllow: (dropInfo, event) => event.extendedProps.href !== uploadingEvent && !event.extendedProps.conflict && !calendarSwipe.isPaging() && !dropInfo.allDay && !event.allDay,
