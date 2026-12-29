@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-test('event touches belong to editing while empty-grid touches can page', async () => {
+test('quick swipes page over events while holds, resizing and vertical scrolling keep their gesture', async () => {
   const saved = Object.fromEntries(['matchMedia', 'ResizeObserver', 'innerWidth', 'TouchEvent'].map(key => [key, globalThis[key]]))
   try {
     globalThis.matchMedia = () => ({ matches: true, addEventListener() {} })
@@ -9,14 +9,25 @@ test('event touches belong to editing while empty-grid touches can page', async 
     globalThis.innerWidth = 400
     globalThis.TouchEvent = class { constructor(type) { this.type = type } }
     const { attachCalendarSwipe } = await import('../src/calendar-swipe.js')
-    for (const kind of ['event', 'resizer', 'empty']) {
+    for (const scenario of [
+      { kind: 'event', time: 50, pages: true },
+      { kind: 'empty', time: 50, pages: true },
+      { kind: 'event', time: 350, pages: false },
+      { kind: 'event', time: 600, pages: false },
+      { kind: 'selected', time: 50, pages: false },
+      { kind: 'resizer', time: 50, pages: false },
+      { kind: 'event', time: 50, editing: true, pages: false },
+      { kind: 'event', time: 50, vertical: true, pages: false },
+    ]) {
+      const { kind, time, pages } = scenario
       const listeners = new Map()
       let cancelled = false
       const grid = { clientWidth: 350, querySelectorAll: () => [] }
       const target = {
         closest(selector) {
           if (selector === '.fc-view-harness') return grid
-          if (kind === 'event' && selector.split(', ').includes('.fc-event')) return this
+          if (kind === 'event' && selector === '.fc-event') return this
+          if (kind === 'selected' && selector.includes('.fc-event-selected')) return this
           if (kind === 'resizer' && selector.includes('.fc-event-resizer')) return this
           return null
         },
@@ -27,13 +38,13 @@ test('event touches belong to editing while empty-grid touches can page', async 
         addEventListener(name, callback) { listeners.set(name, callback) },
       }
       const pager = attachCalendarSwipe(element, {
-        navigate() {}, renderPreview() {}, previewKey: () => null,
+        navigate() {}, renderPreview() {}, previewKey: () => null, canPage: () => !scenario.editing,
       })
       const finger = { clientX: 200, clientY: 200, target, identifier: 1 }
       listeners.get('touchstart')({ target, touches: [finger], changedTouches: [finger], timeStamp: 0 })
-      listeners.get('pointermove')({ pointerType: 'touch', isPrimary: true, clientX: 150, clientY: 200, timeStamp: 50 })
-      assert.equal(pager.isPaging(), kind === 'empty', kind)
-      assert.equal(cancelled, kind === 'empty', kind)
+      listeners.get('pointermove')({ pointerType: 'touch', isPrimary: true, clientX: scenario.vertical ? 200 : 150, clientY: scenario.vertical ? 250 : 200, timeStamp: time })
+      assert.equal(pager.isPaging(), pages, JSON.stringify(scenario))
+      assert.equal(cancelled, pages, JSON.stringify(scenario))
     }
   } finally {
     for (const [key, value] of Object.entries(saved)) {

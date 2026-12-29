@@ -18,7 +18,7 @@ function calendarScrollers(element) {
 }
 
 export function attachCalendarSwipe(element, {
-  navigate, renderPreview, previewKey, canPage = () => true,
+  navigate, renderPreview, previewKey, canPage = () => true, eventLongPressDelay = 350,
 }) {
   let gesture
   let settling = false
@@ -177,12 +177,12 @@ export function attachCalendarSwipe(element, {
     if (gesture) cancel()
     const grid = event.target.closest('.fc-view-harness')
     if (settling || !canPage() || event.touches.length !== 1 || !grid
-        || event.target.closest('button, input, select, textarea, .fc-event, .fc-event-resizer')) return
+        || event.target.closest('button, input, select, textarea, .fc-event-selected, .fc-event-resizer')) return
     const finger = event.changedTouches[0]
     // Leave the screen edges free for system navigation.
     if (finger.clientX < EDGE_GUARD || finger.clientX > innerWidth - EDGE_GUARD) return
     gesture = {
-      grid, surface: grid, finger, x: finger.clientX, y: finger.clientY, time: event.timeStamp,
+      grid, surface: grid, finger, onEvent: Boolean(event.target.closest('.fc-event')), x: finger.clientX, y: finger.clientY, time: event.timeStamp,
       samples: [{ x: finger.clientX, time: event.timeStamp }], offset: 0, previews: [],
     }
   }, { capture: true, passive: true })
@@ -203,7 +203,7 @@ export function attachCalendarSwipe(element, {
       }
       if (Math.abs(dx) < TOUCH_SLOP || Math.abs(dx) < Math.abs(dy) * AXIS_RATIO) return
       // An existing long press belongs to FullCalendar's selection or event editing.
-      if (event.timeStamp - gesture.time > 500) {
+      if (event.timeStamp - gesture.time >= (gesture.onEvent ? eventLongPressDelay : 500)) {
         cancel()
         return
       }

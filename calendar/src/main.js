@@ -749,6 +749,7 @@ const calendarSwipeEvents = swipeEvents()
 const monthSwipeEvents = swipeEvents()
 const slotMinutes = 30
 const slotMilliseconds = slotMinutes * 60_000
+const eventLongPressDelay = 350
 let draggingEvent = false
 let dragSnapOffset = 0
 
@@ -784,6 +785,7 @@ const calendarSwipe = attachCalendarSwipe($('#calendar'), {
   renderPreview: (host, direction) => renderSwipePreview(host, direction, calendar, calendarGridOptions, calendarSwipeEvents),
   previewKey: direction => previewKey(calendar, direction),
   canPage: () => !draggingEvent,
+  eventLongPressDelay,
 })
 const monthSwipe = attachCalendarSwipe($('#month-preview'), {
   navigate: direction => direction > 0 ? monthPreview.next() : monthPreview.prev(),
@@ -809,7 +811,7 @@ const calendar = new Calendar($('#calendar'), {
   slotLabelFormat: { hour: 'numeric', minute: '2-digit', hour12: preferences.hourCycle === '12' },
   plugins: [...calendarGridOptions.plugins, eventDragSnap],
   nowIndicator: true, selectable: true, editable: true,
-  eventLongPressDelay: 350,
+  eventLongPressDelay,
   eventDragStart: ({ event, view }) => {
     draggingEvent = true
     if (!view.type.startsWith('timeGrid') || event.allDay) return
