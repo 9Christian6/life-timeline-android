@@ -54,11 +54,11 @@ final class LifeTimelineSync {
     private static final MediaType JSON = MediaType.get("application/json");
     private static final MediaType BINARY = MediaType.get("application/octet-stream");
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
-            .followRedirects(false).followSslRedirects(false).callTimeout(50, TimeUnit.SECONDS).build();
+            .connectTimeout(3, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).callTimeout(50, TimeUnit.SECONDS).build();
     private static final ReentrantLock catalogLock = new ReentrantLock();
     private static final ReentrantLock originalsLock = new ReentrantLock();
 
-    private record Settings(HttpUrl url, String token, String pairing) {}
+    private record Settings(HttpUrl url, String token, String pairing, HttpUrl away) {}
     private record Source(String key, String kind, String name, String album, long size, long captured, Opener open) {}
     private interface Opener { InputStream open() throws IOException; }
 
@@ -86,7 +86,33 @@ final class LifeTimelineSync {
         String pairing = preferences.getString("pairing", null);
         HttpUrl url = origin(preferences.getString("url", ""));
         if (pairing == null || url == null) return null;
-        return new Settings(url, CalendarPassword.decrypt(preferences.getString("token", "")), pairing);
+        return new Settings(url, CalendarPassword.decrypt(preferences.getString("token", "")),
+                pairing, origin(preferences.getString("away", "")));
+    }
+
+    static boolean pair(Context context, String server, String away, String token) {
+        HttpUrl url = origin(server);
+        if (url == null || (!away.isEmpty() && origin(away) == null)
+                || !token.matches("[A-Za-z0-9_-]{32,128}")) return false;
+        try {
+            String encrypted = CalendarPassword.encrypt(token);
+            if (!prefs(context).edit().clear().putString("url", url.toString()).putString("away", away)
+                    .putString("token", encrypted).putString("pairing", java.util.UUID.randomUUID().toString()).commit()) return false;
+        } catch (IOException | GeneralSecurityException unavailable) {
+            return false;
+        }
+        cancel(context);
+        schedule(context);
+        requestOnReconnect(context);
+        return true;
+    }
+
+    static String summary(Context context) {
+        if (!configured(context)) return "Not paired";
+        var state = prefs(context);
+        return "Calendar: " + status(context.getSharedPreferences("wifi-sync", Context.MODE_PRIVATE),
+                "calendar", "No snapshot verified yet") + "\n\nWalks, journal and dates: " + status(state, "catalog", "Waiting for a connection")
+                + "\n\nPhotos and videos: " + status(state, "originals", "Waiting for unmetered Wi-Fi");
     }
 
     static void schedule(Context context) {
@@ -104,16 +130,20 @@ final class LifeTimelineSync {
         if (!configured(context)) return;
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler != null && scheduler.getPendingJob(CATALOG_NOW) == null) {
-            scheduler.schedule(builder(context, CATALOG_NOW).setMinimumLatency(1000).build());
+            scheduler.schedule(builder(context, CATALOG_NOW).setMinimumLatency(1000).setOverrideDeadline(8000).build());
         }
     }
 
     static void requestOnReconnect(Context context) {
         if (!configured(context)) return;
-        requestCatalog(context);
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (scheduler != null && scheduler.getPendingJob(ORIGINALS_NOW) == null) {
-            scheduler.schedule(builder(context, ORIGINALS_NOW).setMinimumLatency(1000).build());
+        if (scheduler == null) return;
+        // A job waiting in backoff on another network should retry on this one.
+        if (!catalogLock.isLocked()) {
+            scheduler.schedule(builder(context, CATALOG_NOW).setMinimumLatency(1000).setOverrideDeadline(8000).build());
+        }
+        if (!originalsLock.isLocked()) {
+            scheduler.schedule(builder(context, ORIGINALS_NOW).setMinimumLatency(1000).setOverrideDeadline(8000).build());
         }
     }
 
@@ -137,12 +167,8 @@ final class LifeTimelineSync {
             configure(activity);
             return;
         }
-        SharedPreferences state = prefs(activity);
-        String catalog = status(state, "catalog", "Waiting for a connection");
-        String originals = status(state, "originals", "Waiting for unmetered internet");
-        new AlertDialog.Builder(activity).setTitle("Pi library sync")
-                .setMessage("Walks and library metadata: " + catalog + "\n\nPhoto and video originals: " + originals
-                        + "\n\nAutomatic original uploads use unmetered connections.")
+        new AlertDialog.Builder(activity).setTitle("Library sync")
+                .setMessage(summary(activity) + "\n\nOnly DCIM/Camera photos and videos upload automatically on unmetered Wi-Fi.")
                 .setPositiveButton("Sync now", (dialog, button) -> confirmUpload(activity, () -> {}))
                 .setNeutralButton("Change server", (dialog, button) -> configure(activity))
                 .setNegativeButton(android.R.string.cancel, null).show();
@@ -151,7 +177,7 @@ final class LifeTimelineSync {
     static void confirmUpload(Activity activity, Runnable onConfirmed) {
         new AlertDialog.Builder(activity)
                 .setTitle("Sync on the current connection?")
-                .setMessage("This also uploads pending originals. Videos can use significant mobile data.")
+                .setMessage("This also uploads pending DCIM/Camera originals. Videos can use significant mobile data.")
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton("Sync", (confirm, which) -> {
                     JobScheduler scheduler = activity.getSystemService(JobScheduler.class);
@@ -181,11 +207,11 @@ final class LifeTimelineSync {
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         url.setText(prefs(activity).getString("url", ""));
         EditText token = new EditText(activity);
-        token.setHint("Pi sync token");
+        token.setHint("Library sync token");
         token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         fields.addView(url);
         fields.addView(token);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Set up Pi library sync")
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Set up library sync")
                 .setView(fields).setPositiveButton("Save", null).setNegativeButton(android.R.string.cancel, null)
                 .setNeutralButton("Disconnect", (whichDialog, button) -> {
                     prefs(activity).edit().clear().apply();
@@ -195,21 +221,9 @@ final class LifeTimelineSync {
             HttpUrl endpoint = origin(url.getText().toString().strip());
             String value = token.getText().toString().strip();
             if (endpoint == null) { url.setError("Enter the HTTPS address of the sync service"); return; }
-            if (!value.matches("[A-Za-z0-9_-]{32,128}")) { token.setError("Enter the Pi sync token"); return; }
-            try {
-                String encrypted = CalendarPassword.encrypt(value);
-                if (!prefs(activity).edit().clear().putString("url", endpoint.toString())
-                        .putString("token", encrypted).putString("pairing", java.util.UUID.randomUUID().toString()).commit()) {
-                    token.setError("Could not save this pairing");
-                    return;
-                }
-                cancel(activity);
-                schedule(activity);
-                requestCatalog(activity);
-                dialog.dismiss();
-            } catch (IOException | GeneralSecurityException error) {
-                token.setError("Could not store the token in Android Keystore");
-            }
+            if (!value.matches("[A-Za-z0-9_-]{32,128}")) { token.setError("Enter the Library sync token"); return; }
+            if (pair(activity, endpoint.toString(), "", value)) dialog.dismiss();
+            else token.setError("Could not save this pairing");
         }));
         dialog.show();
     }
@@ -217,17 +231,32 @@ final class LifeTimelineSync {
     static boolean run(Context context, int job, BooleanSupplier stopped) {
         boolean includeOriginals = isOriginalsJob(job) || job == NOW;
         ReentrantLock lock = includeOriginals ? originalsLock : catalogLock;
-        if (!lock.tryLock()) return true;
+        if (isOriginalsJob(job) && !TimelineApplication.unmeteredWifi(context)) {
+            prefs(context).edit().putString("originals-status", "Waiting for unmetered Wi-Fi").apply();
+            return false;
+        }
+        if (!lock.tryLock()) return job == NOW;
         String statusKey = includeOriginals ? "originals" : "catalog";
         SharedPreferences state = prefs(context);
         String pairing = state.getString("pairing", null);
-        BooleanSupplier cancelled = () -> stopped.getAsBoolean() || !java.util.Objects.equals(pairing, state.getString("pairing", null));
-        long deadline = android.os.SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(2);
+        BooleanSupplier cancelled = () -> stopped.getAsBoolean()
+                || (isOriginalsJob(job) && !TimelineApplication.allowUpload())
+                || !java.util.Objects.equals(pairing, state.getString("pairing", null));
+        long deadline = android.os.SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(7);
         try {
             Settings settings = settings(context);
             if (settings == null || cancelled.getAsBoolean()) return false;
             state.edit().putString(statusKey + "-status", "Syncing").apply();
-            String server = request(settings, "GET", "server", null).getString("instance");
+            JSONObject identity;
+            String endpoint = includeOriginals ? "server?camera=1" : "server";
+            try {
+                identity = request(settings, "GET", endpoint, null);
+            } catch (IOException unavailable) {
+                if (settings.away() == null || unavailable instanceof Rejected || cancelled.getAsBoolean()) throw unavailable;
+                settings = new Settings(settings.away(), settings.token(), settings.pairing(), null);
+                identity = request(settings, "GET", endpoint, null);
+            }
+            String server = identity.getString("instance");
             try (SQLiteDatabase cache = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("pi-uploads.db"), null)) {
                 cache.execSQL("CREATE TABLE IF NOT EXISTS verified (server TEXT, source TEXT, PRIMARY KEY(server, source))");
                 cache.execSQL("CREATE TABLE IF NOT EXISTS pending_hash (source TEXT PRIMARY KEY, digest TEXT NOT NULL)");
@@ -252,13 +281,27 @@ final class LifeTimelineSync {
                     var media = TimelineLibrary.syncMedia(context).media.values().stream()
                             .sorted(Comparator.comparingLong(TimelineLibrary.Media::timestamp).reversed())
                             .collect(java.util.stream.Collectors.toList());
+                    JSONObject receipts = identity.optJSONObject("camera");
+                    int checked = 0;
                     boolean skipped = false;
                     for (var item : media) {
+                        if (cancelled.getAsBoolean()) return false;
+                        if (++checked == 1 || checked % 50 == 0) {
+                            state.edit().putString("originals-status", "Checking " + checked + " of " + media.size()).apply();
+                        }
                         if (item.length() <= 0 || !supported(item.name())) { skipped = true; continue; }
                         Source source = new Source("media/" + item.id() + "/" + item.length(), "media",
                                 item.name(), item.folder(), item.length(), item.timestamp(),
                                 () -> context.getContentResolver().openInputStream(item.uri()));
                         if (verified(cache, server, source.key())) continue;
+                        // The owner verified these exact file versions over USB. MediaStore
+                        // can mask GPS bytes, making a second hash differ from the original.
+                        JSONArray receipt = receipts == null ? null : receipts.optJSONArray(item.name());
+                        if (receipt != null && receipt.optLong(0) == item.length()
+                                && item.id().endsWith("-" + receipt.optLong(1))) {
+                            cache.execSQL("INSERT OR REPLACE INTO verified VALUES (?, ?)", new Object[]{server, source.key()});
+                            continue;
+                        }
                         if (!upload(settings, server, cache, source, cancelled, deadline)) {
                             if (!cancelled.getAsBoolean()) state.edit().putString("originals-status", "More files queued").apply();
                             return true;
@@ -276,6 +319,7 @@ final class LifeTimelineSync {
             return false;
         } catch (Rejected error) {
             if (!cancelled.getAsBoolean()) state.edit().putString(statusKey + "-status",
+                    error.status == 503 ? "Desktop source unavailable; retrying" :
                     error.status == 401 ? "Pairing token rejected" : error.status == 409 ? "A server file conflicts with this recording"
                             : "Server returned HTTP " + error.status).apply();
             return error.status != 401 && error.status != 409 && !cancelled.getAsBoolean();
@@ -335,10 +379,12 @@ final class LifeTimelineSync {
                 JSONObject days = request(settings, "GET", "photo-days", null);
                 if (days.optJSONArray("days") != null) store(directory.toPath().resolve("desktop-photo-days.json"),
                         new java.io.ByteArrayInputStream(days.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)), CHUNK, null, cancelled);
-            } catch (Rejected error) { if (error.status != 503) throw error; }
-            try {
+            } catch (Rejected error) {
+                if (error.status != 503) throw error;
                 downloadMirror(settings, context, directory.toPath(), cancelled);
-            } catch (Rejected error) { if (error.status != 503) throw error; }
+                throw error;
+            }
+            downloadMirror(settings, context, directory.toPath(), cancelled);
         }
         return !cancelled.getAsBoolean();
     }
@@ -446,10 +492,8 @@ final class LifeTimelineSync {
             if (!response.isSuccessful()) throw new Rejected(response.code());
             var input = response.body();
             if (input == null) throw new IOException("Empty server response");
-            byte[] data = new byte[CHUNK + 1];
-            int length = read(input.byteStream(), data, data.length);
-            if (length > CHUNK) throw new IOException("Server response too large");
-            return new JSONObject(new String(data, 0, length, java.nio.charset.StandardCharsets.UTF_8));
+            if (input.source().request(CHUNK + 1L)) throw new IOException("Server response too large");
+            return new JSONObject(input.source().readUtf8());
         }
     }
 
@@ -459,7 +503,8 @@ final class LifeTimelineSync {
         Path path = directory.resolve("desktop-library.zip");
         Request.Builder request = requestBuilder(settings, "mirror");
         String previous = state.getString("mirror-etag", "");
-        if (Files.isRegularFile(path) && !previous.isEmpty()) request.header("If-None-Match", previous);
+        if (Files.isRegularFile(path) && !previous.isEmpty()
+                && Files.getLastModifiedTime(path).toMillis() == state.getLong("mirror-time", -1)) request.header("If-None-Match", previous);
         try (Response response = HTTP.newCall(request.build()).execute()) {
             if (response.code() == 304) return;
             if (!response.isSuccessful()) throw new Rejected(response.code());
@@ -467,7 +512,8 @@ final class LifeTimelineSync {
             var body = response.body();
             if (!etag.matches("\"[a-f0-9]{64}\"") || body == null) throw new IOException("Invalid mirror checksum");
             store(path, body.byteStream(), MIRROR_LIMIT, etag.substring(1, etag.length() - 1), cancelled);
-            if (!cancelled.getAsBoolean()) state.edit().putString("mirror-etag", etag).apply();
+            if (!cancelled.getAsBoolean()) state.edit().putString("mirror-etag", etag)
+                    .putLong("mirror-time", Files.getLastModifiedTime(path).toMillis()).apply();
         }
     }
 
@@ -488,6 +534,7 @@ final class LifeTimelineSync {
                 }
             }
             if (expected != null && !expected.equals(hex(checksum.digest()))) throw new IOException("Mirror checksum mismatch");
+            WalkMigration.makeUsbReadable(staging);
             if (!cancelled.getAsBoolean()) Files.move(staging, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally { Files.deleteIfExists(staging); }
     }

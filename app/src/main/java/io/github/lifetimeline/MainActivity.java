@@ -46,7 +46,7 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     static final String OPEN_WALKS = "io.github.lifetimeline.OPEN_WALKS";
     private static final String HOST = "appassets.androidplatform.net";
-    private static final String HOME = "https://" + HOST + "/";
+    static final String HOME = "https://" + HOST + "/";
     private static final String CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; "
             + "img-src 'self' data: https://tile.openstreetmap.org; font-src 'self' data:; "
             + "frame-src 'self'; frame-ancestors 'self'; object-src 'none'; form-action 'none'; base-uri 'none'";
@@ -106,7 +106,7 @@ public final class MainActivity extends Activity {
     private ConnectivityManager connectivity;
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) {
-            LifeTimelineSync.requestOnReconnect(MainActivity.this);
+            LifeTimelineSync.requestCatalog(MainActivity.this);
             runOnUiThread(() -> {
                 if (!isDestroyed()) web.evaluateJavascript("window.timelineNetworkAvailable?.()", null);
             });
@@ -117,6 +117,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        CalendarWifiJob.opened(this);
+        WifiSyncReceiver.register(this);
         LifeTimelineSync.schedule(this);
         calendarAccounts = new CalendarAccountStore(this);
         journal = getFilesDir().toPath().resolve("journal.txt");
@@ -216,6 +218,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        CalendarWifiJob.closed(this);
         if (connectivity != null) connectivity.unregisterNetworkCallback(networkCallback);
         if (observingMedia) getContentResolver().unregisterContentObserver(mediaChanges);
         updates.removeCallbacks(refreshMedia);
@@ -226,8 +229,12 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private static boolean own(Uri uri) {
+    static boolean own(Uri uri) {
         return "https".equals(uri.getScheme()) && HOST.equals(uri.getHost()) && uri.getPort() == -1;
+    }
+
+    void reconnectCalendar() {
+        if (web != null && !isDestroyed()) web.evaluateJavascript("window.timelineNetworkAvailable?.()", null);
     }
 
     private void refresh() {
@@ -313,6 +320,10 @@ public final class MainActivity extends Activity {
             calendarUsbSetup.cancel();
         }
 
+        @JavascriptInterface public void snapshotFinished(boolean success) {
+            CalendarWifiJob.record(MainActivity.this, success);
+        }
+
         @JavascriptInterface public String savedCalendarAccount() {
             var account = calendarAccounts.load();
             return account == null ? "null" : account.publicDetails().toString();
@@ -324,6 +335,7 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public boolean forgetCalendarAccount() {
             if (!calendarAccounts.clear()) return false;
+            getSharedPreferences("wifi-sync", MODE_PRIVATE).edit().clear().apply();
             calendarConnection.cancel();
             return true;
         }
@@ -378,7 +390,7 @@ public final class MainActivity extends Activity {
     }
 
     private void sources() {
-        String[] actions = {"Choose photo access", "Import journal", "Import walk files", "Refresh library", "Set up FolderSync", "Pi library sync"};
+        String[] actions = {"Choose photo access", "Import journal", "Import walk files", "Refresh library", "Set up FolderSync", "Library sync"};
         new AlertDialog.Builder(this).setTitle("Library sources").setItems(actions, (dialog, selected) -> {
             switch (selected) {
                 case 0 -> requestPhotos();
@@ -613,16 +625,23 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show());
     }
 
-    private WebResourceResponse local(WebResourceRequest request) throws IOException {
-        String path = request.getUrl().getPath();
-        if (path == null) return missing();
+    static WebResourceResponse calendarAsset(android.content.Context context, String path) throws IOException {
+        if (path == null) return null;
         if (path.equals("/calendar/")) {
-            return reply(200, "OK", "text/html", Map.of(), getAssets().open("web/calendar/index.html"));
+            return reply(200, "OK", "text/html", Map.of(), context.getAssets().open("web/calendar/index.html"));
         }
         if (CALENDAR_ASSET.matcher(path).matches()) {
             String type = path.endsWith(".js") ? "text/javascript" : "text/css";
-            return reply(200, "OK", type, Map.of(), getAssets().open("web" + path));
+            return reply(200, "OK", type, Map.of(), context.getAssets().open("web" + path));
         }
+        return null;
+    }
+
+    private WebResourceResponse local(WebResourceRequest request) throws IOException {
+        String path = request.getUrl().getPath();
+        if (path == null) return missing();
+        var asset = calendarAsset(this, path);
+        if (asset != null) return asset;
         String type = ASSETS.get(path);
         if (type != null) {
             String name = path.equals("/") ? "index.html" : path.substring(1);
@@ -757,7 +776,7 @@ public final class MainActivity extends Activity {
                 new ByteArrayInputStream(json.toString().getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static WebResourceResponse missing() {
+    static WebResourceResponse missing() {
         return reply(404, "Not Found", "text/plain", Map.of(), null);
     }
 

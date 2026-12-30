@@ -12,6 +12,13 @@
             <certificates src="system" />
             <certificates src="user" />
             <certificates src="@raw/standalone_calendar_ca" />
+            <certificates src="@raw/library_desktop" />
+        </trust-anchors>
+    </domain-config>
+    <domain-config>
+        <domain includeSubdomains="false">100.84.71.30</domain>
+        <trust-anchors>
+            <certificates src="@raw/library_desktop" />
         </trust-anchors>
     </domain-config>
 </network-security-config>

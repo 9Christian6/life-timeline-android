@@ -19,7 +19,17 @@ Use **Photo folders** to control which albums appear throughout the app. WhatsAp
 
 Walk maps place photos with available GPS metadata within 50 meters of the route, when their capture time agrees with the walk if both are known. With a known capture time and no GPS, they can estimate a position between timed route samples no more than two minutes apart. Allow access to photo location through **Library sources** for GPS markers. OpenStreetMap provides map tiles when online. Route lines and thumbnails are drawn locally.
 
-The desktop USB mirror continues to supply the journal and walks offline and updates in the background when the desktop replaces it. The Android app also prepares the media index for the desktop’s optional USB archive import. **Sync all** is available in the main controls and the Calendar menu. It refreshes the local library, requests enabled walk exports and merges calendar events. With a paired Pi it also syncs walks, photo dates, photos, videos and the offline journal and walk mirror. On metered connections it asks before uploading originals. Without a paired Pi it opens the configured FolderSync photo-pair action. The desktop USB process still handles journal and walk transfers in that setup. Enable deep links in FolderSync, then paste the pair’s Sync link under **Library sources → Set up FolderSync**.
+## Automatic Wi-Fi sync
+
+Open **Library sources → Library sync** to see the last calendar snapshot, walk and journal sync, and original upload progress. **Sync all** requests a fresh sync. The app asks before a manual transfer of originals on a metered network.
+
+When Wi-Fi becomes available the phone requests a calendar refresh, enabled walk exports and a library sync. Android may defer jobs. The library jobs also run periodically, with a requested interval of 15 minutes. A paired desktop receives walks, grouping information and photo dates. Its journal, walks and photo dates come back to the phone. The calendar uses the saved RustiCal account independently of library pairing. Offline edits retain their normal conflict checks.
+
+Automatic uploads of supported original photos and videos require unmetered Wi-Fi. Only files directly in the primary **DCIM/Camera** folder are included in Wi-Fi uploads, USB imports and outgoing photo dates. Browsing on the phone still shows all permitted albums. Verified USB camera receipts avoid uploading media again when Android masks GPS metadata. The desktop skips matching SHA-256 content in its inventory. Interrupted transfers resume. Phone deletions do not delete the archive. Keep the desktop awake and signed in. Away from the home LAN, leave Tailscale running on both devices.
+
+For a new desktop pairing over authorized USB, run `python3 calendar-usb-setup.py --server https://HOME_ADDRESS:8444 --library-fallback https://TAILSCALE_ADDRESS:8444 --token-file ~/.config/life-timeline/pi-sync-token` with the actual paired addresses. The public TLS certificate in `app/src/main/res/raw/library_desktop.pem` and the domain entries in `network_security_config.xml` must match the desktop. Renew this certificate and update the phone before 3 April 2029 or when addresses change. The private key and pairing token stay out of Git. A single trusted HTTPS endpoint, such as a future Pi, can also be paired directly from Library sync.
+
+Without pairing, **Sync all** can still open the configured FolderSync photo pair. The existing desktop USB process also remains available for journal and walk transfers.
 
 ## Calendar
 

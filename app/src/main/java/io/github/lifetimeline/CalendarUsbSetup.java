@@ -26,14 +26,21 @@ import org.json.JSONObject;
 
 final class CalendarUsbSetup {
     private static final String PROVIDER = "AndroidKeyStore";
-    private static final String ALIAS = "life-timeline-calendar-usb";
+    private final String alias;
+    private final String prefix;
     private static final long TIMEOUT_MS = 5 * 60_000L;
     private static final int CIPHERTEXT_BYTES = 384;
     private final Path directory;
     private long deadline;
 
     CalendarUsbSetup(Path directory) {
+        this(directory, "calendar");
+    }
+
+    CalendarUsbSetup(Path directory, String purpose) {
         this.directory = directory;
+        prefix = purpose + "-usb-";
+        alias = "life-timeline-" + purpose + "-usb";
     }
 
     synchronized boolean begin() {
@@ -41,7 +48,7 @@ final class CalendarUsbSetup {
         if (directory == null) return false;
         try {
             KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, PROVIDER);
-            generator.initialize(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_DECRYPT)
+            generator.initialize(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_DECRYPT)
                     .setKeySize(CIPHERTEXT_BYTES * 8)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
                     .setDigests(KeyProperties.DIGEST_SHA256)
@@ -51,7 +58,7 @@ final class CalendarUsbSetup {
             try {
                 Files.write(staged, publicKey);
                 WalkMigration.makeUsbReadable(staged);
-                Files.move(staged, directory.resolve("calendar-usb-key.der"), StandardCopyOption.ATOMIC_MOVE);
+                Files.move(staged, directory.resolve(prefix + "key.der"), StandardCopyOption.ATOMIC_MOVE);
             } finally {
                 Files.deleteIfExists(staged);
             }
@@ -64,16 +71,20 @@ final class CalendarUsbSetup {
     }
 
     synchronized String poll(CalendarAccountStore accounts) {
+        return pollAccount(accounts::save);
+    }
+
+    synchronized String pollAccount(java.util.function.Predicate<CalendarAccountStore.Account> save) {
         if (deadline == 0 || SystemClock.elapsedRealtime() >= deadline) {
             cancel();
             return "expired";
         }
-        Path incoming = directory.resolve("calendar-usb-account.bin");
+        Path incoming = directory.resolve(prefix + "account.bin");
         if (!Files.isRegularFile(incoming)) return "waiting";
         try {
             if (Files.size(incoming) != CIPHERTEXT_BYTES) return "error";
             byte[] encrypted = Files.readAllBytes(incoming);
-            var key = keyStore().getKey(ALIAS, null);
+            var key = keyStore().getKey(alias, null);
             if (!(key instanceof PrivateKey privateKey)) return "error";
             Cipher cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
             cipher.init(Cipher.DECRYPT_MODE, privateKey,
@@ -86,7 +97,7 @@ final class CalendarUsbSetup {
                     || !url.encodedPath().equals("/") || url.query() != null || url.fragment() != null
                     || username.isBlank() || username.contains(":") || token.isBlank()) return "error";
             String server = url.toString().substring(0, url.toString().length() - 1);
-            return accounts.save(new CalendarAccountStore.Account(server, username, token)) ? "connected" : "error";
+            return save.test(new CalendarAccountStore.Account(server, username, token)) ? "connected" : "error";
         } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException | ProviderException invalid) {
             return "error";
         } finally {
@@ -98,9 +109,9 @@ final class CalendarUsbSetup {
         deadline = 0;
         if (directory == null) return;
         try {
-            Files.deleteIfExists(directory.resolve("calendar-usb-key.der"));
-            Files.deleteIfExists(directory.resolve("calendar-usb-account.bin"));
-            keyStore().deleteEntry(ALIAS);
+            Files.deleteIfExists(directory.resolve(prefix + "key.der"));
+            Files.deleteIfExists(directory.resolve(prefix + "account.bin"));
+            keyStore().deleteEntry(alias);
         } catch (IOException | GeneralSecurityException | ProviderException unavailable) {
             // An unused key from an earlier session is replaced during the next setup.
         }

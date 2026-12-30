@@ -447,6 +447,7 @@ async function syncOfflineCalendar(revision) {
     await saveOfflineCalendar(account, snapshot)
     if (current()) {
       offlineSnapshot = snapshot
+      AndroidTimeline.snapshotFinished?.(!pendingSyncError)
       showOfflineStatus()
       if (manual && manualAccount === account) {
         manualAccount = undefined
@@ -457,6 +458,7 @@ async function syncOfflineCalendar(revision) {
       }
     }
   } catch (error) {
+    AndroidTimeline.snapshotFinished?.(false)
     if (current() && manualAccount === account) {
       manualAccount = undefined
       AndroidTimeline.syncNotice('Calendar sync incomplete. Check Calendar.')
@@ -2213,6 +2215,7 @@ async function restoreCalendar(forceSync = false) {
     await loadCalendars()
     await accountConnected(forceSync === true)
   } catch (error) {
+    AndroidTimeline.snapshotFinished?.(false)
     if (manualAccount) {
       manualAccount = undefined
       AndroidTimeline.syncNotice('Calendar unavailable. Saved changes remain on this phone.')
@@ -2335,4 +2338,4 @@ loginForm.addEventListener('submit', async event => {
   }
 })
 setConnection('checking')
-if (auth?.server) restoreCalendar()
+if (auth?.server) restoreCalendar(location.search === '?wifi-sync')

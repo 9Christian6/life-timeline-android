@@ -52,6 +52,11 @@ final class TimelineLibrary {
 
     record Media(String id, String name, Uri uri, String mime, boolean video, boolean converted,
                  long timestamp, long indexedTime, long length, String phonePath, String folder, boolean whatsapp) {
+        boolean cameraOriginal() {
+            return "Phone/DCIM/Camera".equals(folder)
+                    && phonePath != null && phonePath.equals("/storage/emulated/0/DCIM/Camera/" + name);
+        }
+
         boolean countsForPhotoStreak() {
             if (whatsapp) return false;
             String lowerName = name.toLowerCase(java.util.Locale.ROOT);
@@ -190,7 +195,11 @@ final class TimelineLibrary {
 
     private JSONObject photoDays() {
         JSONArray dates = new JSONArray();
-        days.keySet().stream().filter(this::hasStreakPhoto).map(LocalDate::toString).forEach(dates::put);
+        days.forEach((date, day) -> {
+            if (day.photos.stream().anyMatch(item -> item.cameraOriginal() && item.countsForPhotoStreak())) {
+                dates.put(date.toString());
+            }
+        });
         return object("days", dates);
     }
 
@@ -306,6 +315,7 @@ final class TimelineLibrary {
     static TimelineLibrary syncMedia(Context context) {
         TimelineLibrary result = new TimelineLibrary();
         result.scanMedia(context, null);
+        result.media.values().removeIf(item -> !item.cameraOriginal());
         return result;
     }
 
@@ -530,7 +540,7 @@ final class TimelineLibrary {
     private void writeMediaIndex(Path directory) throws IOException {
         JSONArray rows = new JSONArray();
         for (Media item : media.values()) {
-            if (item.phonePath() != null && item.length() > 0) {
+            if (item.cameraOriginal() && item.length() > 0) {
                 rows.put(object("path", item.phonePath(), "date", Instant.ofEpochMilli(item.timestamp())
                         .atZone(ZoneId.systemDefault()).toLocalDate().toString(),
                         "captured", item.timestamp(), "length", item.length()));
