@@ -1,4 +1,5 @@
-[x] Implement drop menu selection for walks everywhere
-[x] Make calendar take up more vertical space just as in one calendar
-[x] Implement button to automatically merge events from mobile and desktop
-[x] Implement manual sync button for everything
+[x] Make tapping outside of a popup menu only close the menu and not open a new
+event.
+[x] Implement a short grace period when tapping on an event before shifting its
+start and end time. I want the user to be able to scroll above events more
+comfortably.

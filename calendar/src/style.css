@@ -314,6 +314,15 @@ button.delete-confirm:enabled:hover { background: var(--danger); border-color: v
   #calendar-account-actions { margin-top: 14px; }
   #calendar-status:not(:has(#status:empty + #retry-calendar[hidden])) { padding-inline: 8px; }
   #month-preview { width: 100%; margin-bottom: 12px; }
+  #calendar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    touch-action: manipulation;
+  }
   #calendar-sidebar {
     grid-area: events;
     align-self: start;
