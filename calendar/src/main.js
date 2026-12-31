@@ -3,7 +3,7 @@ import enGbLocale from '@fullcalendar/core/locales/en-gb'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
 import baseInteractionPlugin from '@fullcalendar/interaction'
-import { eventHoldMs, withEventHold } from './event-hold.js'
+import { eventHoldMs, guardResizeSelection, withEventHold } from './event-hold.js'
 import ICAL from 'ical.js'
 import { mergeEvent } from './merge-event.js'
 import { parseCalendar } from './ical-calendar.js'
@@ -931,11 +931,11 @@ const calendar = new Calendar($('#calendar'), {
   navLinkDayClick: date => { if (!calendarSwipe.isPaging()) calendar.changeView('timeGridDay', date) },
   eventAllow: (dropInfo, event) => event.extendedProps.href !== uploadingEvent && !event.extendedProps.conflict && !calendarSwipe.isPaging() && !dropInfo.allDay && !event.allDay,
   dateClick: ({ date, allDay, jsEvent }) => {
-    if (jsEvent?.type !== 'touchcancel') openNewCalendarEvent(date, null, allDay)
+    if (!dismissingResize() && jsEvent?.type !== 'touchcancel') openNewCalendarEvent(date, null, allDay)
   },
   select: ({ start, end, allDay, jsEvent }) => {
     calendar.unselect()
-    if (jsEvent?.type === 'touchcancel') return
+    if (dismissingResize() || jsEvent?.type === 'touchcancel') return
     // A single time slot uses the editor default. A dragged range keeps its end time.
     const selectedEnd = allDay || end - start > slotMilliseconds ? end : null
     openNewCalendarEvent(start, selectedEnd, allDay)
@@ -957,6 +957,7 @@ const calendar = new Calendar($('#calendar'), {
     else openEditor(info.event)
   }
 })
+const dismissingResize = guardResizeSelection($('#calendar'), calendar)
 calendar.render()
 enableWeekZoom($('#calendar'), calendar, {
   onStart: calendarSwipe.cancelPaging,

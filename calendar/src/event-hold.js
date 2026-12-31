@@ -17,3 +17,21 @@ export function withEventHold(plugin) {
     }),
   }
 }
+
+// FullCalendar can fire dateClick or select on release, before the browser
+// sends click. Remember the selection from the start of this gesture.
+export function guardResizeSelection(root, calendar) {
+  let dismissing = false
+  root.addEventListener('pointerdown', event => {
+    if (!event.isPrimary) return
+    const selected = root.querySelector('.fc-event-selected')
+    dismissing = Boolean(selected && !event.target.closest('.fc-event-selected'))
+    if (dismissing) calendar.dispatch({ type: 'UNSELECT_EVENT' })
+  }, true)
+  root.addEventListener('click', event => {
+    if (!dismissing || !event.detail) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }, true)
+  return () => dismissing
+}
