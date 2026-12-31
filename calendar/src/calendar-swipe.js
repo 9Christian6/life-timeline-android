@@ -1,3 +1,4 @@
+import { eventHoldMs } from './event-hold.js'
 import { releaseVelocity, settleMotion } from './page-motion.js'
 
 const EDGE_GUARD = 14
@@ -18,7 +19,7 @@ function calendarScrollers(element) {
 }
 
 export function attachCalendarSwipe(element, {
-  navigate, renderPreview, previewKey, depth = 4, canPage = () => true, eventLongPressDelay = 350,
+  navigate, renderPreview, previewKey, depth = 4, canPage = () => true, eventLongPressDelay = eventHoldMs,
 }) {
   let gesture
   let settling = false
@@ -244,7 +245,7 @@ export function attachCalendarSwipe(element, {
     if (gesture) cancel()
     const grid = event.target.closest('.fc-view-harness')
     if (settling || !canPage() || event.touches.length !== 1 || !grid
-        || event.target.closest('button, input, select, textarea, .fc-event-selected, .fc-event-resizer')) return
+        || event.target.closest('button, input, select, textarea')) return
     const finger = event.changedTouches[0]
     // Leave the screen edges free for system navigation.
     if (finger.clientX < EDGE_GUARD || finger.clientX > innerWidth - EDGE_GUARD) return

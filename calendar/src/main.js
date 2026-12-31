@@ -2,7 +2,8 @@ import { Calendar, createPlugin } from '@fullcalendar/core'
 import enGbLocale from '@fullcalendar/core/locales/en-gb'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
-import interactionPlugin from '@fullcalendar/interaction'
+import baseInteractionPlugin from '@fullcalendar/interaction'
+import { eventHoldMs, withEventHold } from './event-hold.js'
 import ICAL from 'ical.js'
 import { mergeEvent } from './merge-event.js'
 import { parseCalendar } from './ical-calendar.js'
@@ -840,7 +841,8 @@ const calendarSwipeEvents = pageEvents(() => calendar, () => calendarSwipe)
 const monthSwipeEvents = pageEvents(() => monthPreview, () => monthSwipe)
 const slotMinutes = 30
 const slotMilliseconds = slotMinutes * 60_000
-const eventLongPressDelay = 350
+const interactionPlugin = withEventHold(baseInteractionPlugin)
+const eventLongPressDelay = eventHoldMs
 let draggingEvent = false
 let dragSnapOffset = 0
 
@@ -992,6 +994,7 @@ function syncMonthPreview() {
 
 function setSidebarOpen(open) {
   sidebar.hidden = narrowCalendar.matches && !open
+  $('#calendar-backdrop').hidden = !narrowCalendar.matches || !open
   for (const button of [sidebarToggle, dateButton]) {
     button.setAttribute('aria-expanded', String(!sidebar.hidden))
   }
@@ -1029,10 +1032,19 @@ $('#calendar-appearance').onclick = () => {
   setSidebarOpen(false)
   parent.document.getElementById('appearance-button')?.click()
 }
-document.addEventListener('click', event => {
-  if (narrowCalendar.matches && !sidebar.hidden && !sidebar.contains(event.target) && !sidebarToggle.contains(event.target)
-      && !dateButton.contains(event.target) && !document.querySelector('dialog:modal')) setSidebarOpen(false)
-})
+$('#calendar-backdrop').onclick = () => setSidebarOpen(false)
+
+// FullCalendar can create an event on touchend, before an outside click
+// dismisses its overflow list. Consume the entire dismissing gesture.
+for (const type of ['touchstart', 'mousedown']) {
+  document.addEventListener(type, event => {
+    const popup = $('#calendar .fc-popover')
+    if (!popup || popup.contains(event.target) || document.querySelector('dialog:modal')) return
+    event.preventDefault()
+    event.stopPropagation()
+    popup.querySelector('.fc-popover-close')?.click()
+  }, { capture: true, passive: false })
+}
 
 function focusEvents() {
   setSidebarOpen(false)
@@ -1700,8 +1712,11 @@ $('#event-menu-timer').addEventListener('click', async event => {
   finally { button.disabled = false }
 })
 editor.addEventListener('click', event => {
-  if (!eventOptions.contains(event.target)) eventOptions.open = false
-})
+  if (!eventOptions.open || eventOptions.contains(event.target)) return
+  event.preventDefault()
+  event.stopPropagation()
+  eventOptions.open = false
+}, { capture: true })
 
 let pendingScope = null
 let pendingScopedEvent = null

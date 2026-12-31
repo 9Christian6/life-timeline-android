@@ -16,10 +16,10 @@ test('quick swipes page over events while holds, resizing and vertical scrolling
       { kind: 'empty', time: 8, touchOnly: true, dx: 3, pages: true },
       { kind: 'empty', time: 50, pages: true },
       { kind: 'empty', time: 50, wobble: true, pages: true },
-      { kind: 'event', time: 350, pages: false },
+      { kind: 'event', time: 350, pages: true },
       { kind: 'event', time: 600, pages: false },
-      { kind: 'selected', time: 50, pages: false },
-      { kind: 'resizer', time: 50, pages: false },
+      { kind: 'selected', time: 50, pages: true },
+      { kind: 'resizer', time: 50, pages: true },
       { kind: 'event', time: 50, editing: true, pages: false },
       { kind: 'event', time: 50, vertical: true, pages: false },
     ]) {
@@ -30,7 +30,7 @@ test('quick swipes page over events while holds, resizing and vertical scrolling
       const target = {
         closest(selector) {
           if (selector === '.fc-view-harness') return grid
-          if (kind === 'event' && selector === '.fc-event') return this
+          if (['event', 'selected', 'resizer'].includes(kind) && selector === '.fc-event') return this
           if (kind === 'selected' && selector.includes('.fc-event-selected')) return this
           if (kind === 'resizer' && selector.includes('.fc-event-resizer')) return this
           return null
