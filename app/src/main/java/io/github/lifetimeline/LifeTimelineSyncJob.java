@@ -17,6 +17,10 @@ public final class LifeTimelineSyncJob extends JobService {
     @Override public boolean onStartJob(JobParameters parameters) {
         int id = parameters.getJobId();
         active.put(id, parameters);
+        // Keep calendar updates running during a long-lived VPN connection.
+        if (id == LifeTimelineSync.CATALOG && TimelineApplication.network(this) == SyncNetwork.VPN) {
+            CalendarWifiJob.request(this);
+        }
         workers.execute(() -> {
             boolean retry = LifeTimelineSync.run(this, id, () -> active.get(id) != parameters);
             main.post(() -> {

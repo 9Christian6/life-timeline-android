@@ -447,7 +447,7 @@ public final class MainActivity extends Activity {
             web.evaluateJavascript("window.syncCalendarNow?.()", null);
         };
         if (LifeTimelineSync.configured(this)) {
-            if (connectivity.isActiveNetworkMetered()) {
+            if (connectivity.isActiveNetworkMetered() || TimelineApplication.network(this) == SyncNetwork.VPN) {
                 LifeTimelineSync.confirmUpload(this, local);
             } else {
                 LifeTimelineSync.requestOnReconnect(this);
@@ -557,7 +557,10 @@ public final class MainActivity extends Activity {
             }
         }
         toast(imported == 0 ? "No files were imported." : imported + (imported == 1 ? " file imported." : " files imported."));
-        if (imported != 0) scan();
+        if (imported != 0) {
+            scan();
+            LifeTimelineSync.requestRecords(this);
+        }
     }
 
     private String displayName(Uri uri) {

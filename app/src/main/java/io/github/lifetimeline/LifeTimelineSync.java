@@ -13,6 +13,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,12 +50,15 @@ final class LifeTimelineSync {
     static final int NOW = 8403;
     private static final int CATALOG_NOW = 8404;
     private static final int ORIGINALS_NOW = 8405;
+    private static final int RECORDS = 8407;
+    private static final int RECORDS_NOW = 8408;
+    private static final ReentrantLock recordsLock = new ReentrantLock();
     private static final int CHUNK = 1024 * 1024;
     private static final long MIRROR_LIMIT = 256L * CHUNK;
     private static final MediaType JSON = MediaType.get("application/json");
     private static final MediaType BINARY = MediaType.get("application/octet-stream");
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
-            .connectTimeout(3, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).callTimeout(50, TimeUnit.SECONDS).build();
+            .connectTimeout(10, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).callTimeout(50, TimeUnit.SECONDS).build();
     private static final ReentrantLock catalogLock = new ReentrantLock();
     private static final ReentrantLock originalsLock = new ReentrantLock();
 
@@ -112,6 +116,7 @@ final class LifeTimelineSync {
         var state = prefs(context);
         return "Calendar: " + status(context.getSharedPreferences("wifi-sync", Context.MODE_PRIVATE),
                 "calendar", "No snapshot verified yet") + "\n\nWalks, journal and dates: " + status(state, "catalog", "Waiting for a connection")
+                + "\n\nActivity and imports: " + status(state, "records", "Waiting for a connection")
                 + "\n\nPhotos and videos: " + status(state, "originals", "Waiting for unmetered Wi-Fi");
     }
 
@@ -119,7 +124,7 @@ final class LifeTimelineSync {
         if (!configured(context)) return;
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler == null) return;
-        for (int id : new int[]{CATALOG, ORIGINALS}) {
+        for (int id : new int[]{CATALOG, ORIGINALS, RECORDS}) {
             if (scheduler.getPendingJob(id) == null) {
                 scheduler.schedule(builder(context, id).setPeriodic(TimeUnit.MINUTES.toMillis(15)).build());
             }
@@ -134,15 +139,25 @@ final class LifeTimelineSync {
         }
     }
 
+    static void requestRecords(Context context) {
+        if (!configured(context) || recordsLock.isLocked()) return;
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler != null) scheduler.schedule(builder(context, RECORDS_NOW).setMinimumLatency(1500).setOverrideDeadline(12000).build());
+    }
+
     static void requestOnReconnect(Context context) {
         if (!configured(context)) return;
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler == null) return;
+        requestRecords(context);
         // A job waiting in backoff on another network should retry on this one.
         if (!catalogLock.isLocked()) {
             scheduler.schedule(builder(context, CATALOG_NOW).setMinimumLatency(1000).setOverrideDeadline(8000).build());
         }
-        if (!originalsLock.isLocked()) {
+        if (TimelineApplication.network(context) == SyncNetwork.VPN) {
+            scheduler.cancel(ORIGINALS_NOW);
+            prefs(context).edit().putString("originals-status", "Paused on VPN. Waiting for direct unmetered Wi-Fi").apply();
+        } else if (TimelineApplication.unmeteredWifi(context) && !originalsLock.isLocked()) {
             scheduler.schedule(builder(context, ORIGINALS_NOW).setMinimumLatency(1000).setOverrideDeadline(8000).build());
         }
     }
@@ -159,7 +174,7 @@ final class LifeTimelineSync {
 
     private static void cancel(Context context) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (scheduler != null) for (int id : new int[]{CATALOG, ORIGINALS, NOW, CATALOG_NOW, ORIGINALS_NOW}) scheduler.cancel(id);
+        if (scheduler != null) for (int id : new int[]{CATALOG, ORIGINALS, NOW, CATALOG_NOW, ORIGINALS_NOW, RECORDS, RECORDS_NOW}) scheduler.cancel(id);
     }
 
     static void show(Activity activity) {
@@ -168,13 +183,19 @@ final class LifeTimelineSync {
             return;
         }
         new AlertDialog.Builder(activity).setTitle("Library sync")
-                .setMessage(summary(activity) + "\n\nOnly DCIM/Camera photos and videos upload automatically on unmetered Wi-Fi.")
+                .setMessage(summary(activity) + "\n\nSync includes daily location logs, saved places, corrections and imported files. Camera photos and videos wait for direct unmetered Wi-Fi. Media transfers pause on VPN.")
                 .setPositiveButton("Sync now", (dialog, button) -> confirmUpload(activity, () -> {}))
                 .setNeutralButton("Change server", (dialog, button) -> configure(activity))
                 .setNegativeButton(android.R.string.cancel, null).show();
     }
 
     static void confirmUpload(Activity activity, Runnable onConfirmed) {
+        if (TimelineApplication.network(activity) == SyncNetwork.VPN) {
+            requestOnReconnect(activity);
+            onConfirmed.run();
+            Toast.makeText(activity, "VPN sync requested without photos or videos", Toast.LENGTH_SHORT).show();
+            return;
+        }
         new AlertDialog.Builder(activity)
                 .setTitle("Sync on the current connection?")
                 .setMessage("This also uploads pending DCIM/Camera originals. Videos can use significant mobile data.")
@@ -186,6 +207,7 @@ final class LifeTimelineSync {
                         prefs(activity).edit().putString("originals-status", "Queued for the next connection").apply();
                         Toast.makeText(activity, "Library sync queued", Toast.LENGTH_SHORT).show();
                     } else Toast.makeText(activity, "Could not queue library sync", Toast.LENGTH_SHORT).show();
+                    requestRecords(activity);
                     onConfirmed.run();
                 }).show();
     }
@@ -206,10 +228,15 @@ final class LifeTimelineSync {
         url.setHint("https://your-pi.example.ts.net");
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         url.setText(prefs(activity).getString("url", ""));
+        EditText away = new EditText(activity);
+        away.setHint("Optional VPN HTTPS address");
+        away.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        away.setText(prefs(activity).getString("away", ""));
         EditText token = new EditText(activity);
         token.setHint("Library sync token");
         token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         fields.addView(url);
+        fields.addView(away);
         fields.addView(token);
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Set up library sync")
                 .setView(fields).setPositiveButton("Save", null).setNegativeButton(android.R.string.cancel, null)
@@ -222,7 +249,9 @@ final class LifeTimelineSync {
             String value = token.getText().toString().strip();
             if (endpoint == null) { url.setError("Enter the HTTPS address of the sync service"); return; }
             if (!value.matches("[A-Za-z0-9_-]{32,128}")) { token.setError("Enter the Library sync token"); return; }
-            if (pair(activity, endpoint.toString(), "", value)) dialog.dismiss();
+            String vpn = away.getText().toString().strip();
+            if (!vpn.isEmpty() && origin(vpn) == null) { away.setError("Enter an HTTPS origin or leave blank"); return; }
+            if (pair(activity, endpoint.toString(), vpn, value)) dialog.dismiss();
             else token.setError("Could not save this pairing");
         }));
         dialog.show();
@@ -230,17 +259,21 @@ final class LifeTimelineSync {
 
     static boolean run(Context context, int job, BooleanSupplier stopped) {
         boolean includeOriginals = isOriginalsJob(job) || job == NOW;
-        ReentrantLock lock = includeOriginals ? originalsLock : catalogLock;
-        if (isOriginalsJob(job) && !TimelineApplication.unmeteredWifi(context)) {
-            prefs(context).edit().putString("originals-status", "Waiting for unmetered Wi-Fi").apply();
+        boolean records = job == RECORDS || job == RECORDS_NOW;
+        ReentrantLock lock = records ? recordsLock : includeOriginals ? originalsLock : catalogLock;
+        SyncNetwork network = TimelineApplication.network(context);
+        if (includeOriginals && !network.allowsOriginals(job == NOW)) {
+            if (job == NOW) requestOnReconnect(context);
+            prefs(context).edit().putString("originals-status", network == SyncNetwork.VPN
+                    ? "Paused on VPN. Waiting for direct unmetered Wi-Fi" : "Waiting for unmetered Wi-Fi").apply();
             return false;
         }
         if (!lock.tryLock()) return job == NOW;
-        String statusKey = includeOriginals ? "originals" : "catalog";
+        String statusKey = records ? "records" : includeOriginals ? "originals" : "catalog";
         SharedPreferences state = prefs(context);
         String pairing = state.getString("pairing", null);
         BooleanSupplier cancelled = () -> stopped.getAsBoolean()
-                || (isOriginalsJob(job) && !TimelineApplication.allowUpload())
+                || (includeOriginals && !TimelineApplication.allowUpload(job == NOW))
                 || !java.util.Objects.equals(pairing, state.getString("pairing", null));
         long deadline = android.os.SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(7);
         try {
@@ -257,17 +290,45 @@ final class LifeTimelineSync {
                 identity = request(settings, "GET", endpoint, null);
             }
             String server = identity.getString("instance");
+            // A pairing represents one library regardless of transport.
+            synchronized (LifeTimelineSync.class) {
+                if (cancelled.getAsBoolean()) return false;
+                String pairedServer = state.getString("instance", null);
+                if (pairedServer == null) {
+                    if (!state.edit().putString("instance", server).commit()) throw new IOException("Cannot save library identity");
+                } else if (!pairedServer.equals(server)) {
+                    state.edit().putString(statusKey + "-status", "Unexpected desktop identity. Check pairing before syncing.").apply();
+                    return false;
+                }
+            }
             try (SQLiteDatabase cache = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("pi-uploads.db"), null)) {
                 cache.execSQL("CREATE TABLE IF NOT EXISTS verified (server TEXT, source TEXT, PRIMARY KEY(server, source))");
                 cache.execSQL("CREATE TABLE IF NOT EXISTS pending_hash (source TEXT PRIMARY KEY, digest TEXT NOT NULL)");
-                if (!includeOriginals || job == NOW) {
-                    // The manual job can also refresh the catalog if the periodic job is idle.
+                var conflicts = new ArrayList<String>();
+                if (records) {
+                    if (identity.optInt("records") < 1) {
+                        state.edit().putString("records-status", "Update the desktop receiver to include activity and imports").apply();
+                        return false;
+                    }
+                    if (!syncRecords(context, settings, server, cache, cancelled, deadline)) {
+                        state.edit().putString("records-status", "More activity records queued").apply();
+                        return true;
+                    }
+                } else if (!includeOriginals || job == NOW) {
                     boolean ownCatalog = !includeOriginals || catalogLock.tryLock();
                     if (ownCatalog) {
                         try {
-                            if (!syncCatalog(context, settings, server, cache, cancelled, deadline)) return true;
-                            if (!cancelled.getAsBoolean()) state.edit().putString("catalog-status", "Up to date")
-                                    .putLong("catalog-verified", System.currentTimeMillis()).apply();
+                            if (!syncCatalog(context, settings, server, cache, cancelled, deadline, conflicts)) return true;
+                            if (!cancelled.getAsBoolean()) {
+                                if (conflicts.isEmpty()) {
+                                    state.edit().putString("catalog-status", "Up to date")
+                                            .putLong("catalog-verified", System.currentTimeMillis()).apply();
+                                } else {
+                                    reportConflicts(state, "catalog", conflicts);
+                                    conflicts.clear();
+                                }
+                            }
+                            if (!includeOriginals) return false;
                         } finally {
                             if (includeOriginals) catalogLock.unlock();
                         }
@@ -302,10 +363,14 @@ final class LifeTimelineSync {
                             cache.execSQL("INSERT OR REPLACE INTO verified VALUES (?, ?)", new Object[]{server, source.key()});
                             continue;
                         }
-                        if (!upload(settings, server, cache, source, cancelled, deadline)) {
+                        if (!uploadOrPreserve(settings, server, cache, source, cancelled, deadline, conflicts)) {
                             if (!cancelled.getAsBoolean()) state.edit().putString("originals-status", "More files queued").apply();
                             return true;
                         }
+                    }
+                    if (!conflicts.isEmpty()) {
+                        reportConflicts(state, "originals", conflicts);
+                        return false;
                     }
                     if (skipped) {
                         state.edit().putString("originals-status", "Finished available originals; some files have unknown size or unsupported formats")
@@ -331,6 +396,23 @@ final class LifeTimelineSync {
         }
     }
 
+    private static void reportConflicts(SharedPreferences state, String key, ArrayList<String> conflicts) {
+        state.edit().putString(key + "-status", conflicts.size() + " file(s) with different contents on desktop. "
+                + "Both copies kept. Check " + conflicts.get(0)).apply();
+    }
+
+    private static boolean uploadOrPreserve(Settings settings, String server, SQLiteDatabase cache, Source source,
+                                             BooleanSupplier cancelled, long deadline, ArrayList<String> conflicts)
+            throws IOException, JSONException, GeneralSecurityException {
+        try {
+            return upload(settings, server, cache, source, cancelled, deadline);
+        } catch (Rejected error) {
+            if (error.status != 409) throw error;
+            conflicts.add(source.name());
+            return true;
+        }
+    }
+
     private static boolean supported(String name) {
         int dot = name.lastIndexOf('.');
         return dot >= 0 && name.substring(dot).toLowerCase(Locale.ROOT)
@@ -344,7 +426,7 @@ final class LifeTimelineSync {
     }
 
     private static boolean syncCatalog(Context context, Settings settings, String server, SQLiteDatabase cache,
-                                       BooleanSupplier cancelled, long deadline)
+                                       BooleanSupplier cancelled, long deadline, ArrayList<String> conflicts)
             throws IOException, JSONException, GeneralSecurityException {
         TrackStore tracks = new TrackStore(context.getFilesDir());
         var walks = new ArrayList<>(tracks.list());
@@ -352,18 +434,18 @@ final class LifeTimelineSync {
             String name = walk.file().getName();
             Source source = new Source("walk/" + name + "/" + walk.modifiedMillis() + "/" + walk.bytes(),
                     "walk", name, "", walk.bytes(), walk.startMillis(), () -> Files.newInputStream(walk.file().toPath()));
-            if (!verified(cache, server, source.key()) && !upload(settings, server, cache, source, cancelled, deadline)) return false;
+            if (!verified(cache, server, source.key()) && !uploadOrPreserve(settings, server, cache, source, cancelled, deadline, conflicts)) return false;
         }
         JSONArray outings = new JSONArray();
         for (var outing : tracks.history(walks, new HashMap<>(), TimelineLibrary.manualWalkGroups(context))) {
-            if (outing.parts().size() < 2) continue;
+            if (outing.parts().size() < 2 || outing.parts().stream().anyMatch(walk -> conflicts.contains(walk.file().getName()))) continue;
             JSONArray parts = new JSONArray();
             outing.parts().stream().sorted(Comparator.comparingLong(TrackStore.Walk::startMillis))
                     .forEach(walk -> parts.put(walk.file().getName()));
             outings.put(parts);
         }
         JSONObject catalog = new JSONObject().put("outings", outings);
-        if (TimelineLibrary.hasPhotoAccess(context)) {
+        if (TimelineApplication.unmeteredWifi(context) && TimelineLibrary.hasPhotoAccess(context)) {
             var days = new TreeSet<String>();
             for (var item : TimelineLibrary.syncMedia(context).media.values()) {
                 if (item.countsForPhotoStreak()) days.add(Instant.ofEpochMilli(item.timestamp())
@@ -374,19 +456,75 @@ final class LifeTimelineSync {
         if (cancelled.getAsBoolean()) return false;
         request(settings, "PUT", "catalog", json(catalog));
         File directory = context.getExternalFilesDir(null);
-        if (directory != null && !cancelled.getAsBoolean()) {
-            try {
-                JSONObject days = request(settings, "GET", "photo-days", null);
-                if (days.optJSONArray("days") != null) store(directory.toPath().resolve("desktop-photo-days.json"),
-                        new java.io.ByteArrayInputStream(days.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)), CHUNK, null, cancelled);
-            } catch (Rejected error) {
-                if (error.status != 503) throw error;
-                downloadMirror(settings, context, directory.toPath(), cancelled);
-                throw error;
-            }
+        if (directory == null) throw new IOException("Phone storage unavailable");
+        if (!cancelled.getAsBoolean()) {
             downloadMirror(settings, context, directory.toPath(), cancelled);
+            if (TimelineApplication.unmeteredWifi(context)) {
+                JSONObject days = request(settings, "GET", "photo-days", null);
+                if (days.optJSONArray("days") == null) throw new IOException("Missing desktop dates");
+                Path copy = directory.toPath().resolve("desktop-photo-days.json");
+                byte[] contents = days.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                if (!Files.isRegularFile(copy) || Files.size(copy) != contents.length
+                        || !Arrays.equals(contents, Files.readAllBytes(copy))) {
+                    store(copy, new ByteArrayInputStream(contents), CHUNK, null, cancelled);
+                }
+            }
         }
         return !cancelled.getAsBoolean();
+    }
+
+    // Send only named library sources, never credentials, app databases or
+    // the downloaded desktop mirror. Snapshot mutable files before hashing so
+    // the recorder can continue appending while a transfer is in progress.
+    private static boolean syncRecords(Context context, Settings settings, String server, SQLiteDatabase cache,
+                                       BooleanSupplier cancelled, long deadline)
+            throws IOException, JSONException, GeneralSecurityException {
+        var rules = new JSONObject();
+        for (var entry : context.getSharedPreferences("movement_rules", Context.MODE_PRIVATE).getAll().entrySet()) {
+            String key = entry.getKey();
+            if (key.equals("places") || key.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
+                rules.put(key, new JSONArray((String) entry.getValue()));
+            }
+        }
+        byte[] metadata = new JSONObject().put("rules", rules)
+                .put("walkGroups", new JSONObject(TimelineLibrary.manualWalkGroups(context)))
+                .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (!sendRecord(settings, server, cache, "movement.json", metadata, cancelled, deadline)) return false;
+
+        File root = context.getFilesDir();
+        var files = new ArrayList<File>();
+        files.add(new File(root, "journal.txt"));
+        files.add(new File(root, "transport-starts"));
+        File routes = new File(root, "routes");
+        if (routes.isDirectory()) {
+            File[] imports = routes.listFiles(file -> file.isFile() && TrackFiles.supported(file.getName()));
+            if (imports == null) throw new IOException("Cannot list imported walks");
+            files.addAll(Arrays.asList(imports));
+        }
+        for (String date : new DayLog(root).dates()) files.add(new File(root, "location-days/" + date + ".csv"));
+        for (File file : files) {
+            if (cancelled.getAsBoolean() || android.os.SystemClock.elapsedRealtime() >= deadline) return false;
+            if (!file.isFile() || file.length() == 0) continue;
+            long modified = file.lastModified();
+            String version = "file/" + file.getParentFile().getName() + "/" + file.getName()
+                    + "/" + file.length() + "/" + modified;
+            if (verified(cache, server, version)) continue;
+            byte[] data = Files.readAllBytes(file.toPath());
+            if (!sendRecord(settings, server, cache, file.getName(), data, cancelled, deadline)) return false;
+            if (data.length == file.length() && modified == file.lastModified()) {
+                cache.execSQL("INSERT OR REPLACE INTO verified VALUES (?, ?)", new Object[]{server, version});
+            }
+        }
+        return true;
+    }
+
+    private static boolean sendRecord(Settings settings, String server, SQLiteDatabase cache,
+                                      String name, byte[] data, BooleanSupplier cancelled, long deadline)
+            throws IOException, JSONException, GeneralSecurityException {
+        if (data.length == 0) return true;
+        String key = "record/" + name + "/" + hex(MessageDigest.getInstance("SHA-256").digest(data));
+        Source source = new Source(key, "record", name, "", data.length, 0, () -> new ByteArrayInputStream(data));
+        return verified(cache, server, key) || upload(settings, server, cache, source, cancelled, deadline);
     }
 
     private static boolean upload(Settings settings, String server, SQLiteDatabase cache, Source source,
@@ -432,6 +570,7 @@ final class LifeTimelineSync {
                     if (cancelled.getAsBoolean() || android.os.SystemClock.elapsedRealtime() >= deadline) return false;
                     int length = (int) Math.min(CHUNK, source.size() - offset);
                     if (read(input, buffer, length) != length) throw new IOException("Source changed during upload");
+                    if (cancelled.getAsBoolean()) return false;
                     byte[] data = length == CHUNK ? buffer : Arrays.copyOf(buffer, length);
                     try {
                         progress = request(settings, "PUT", resource + "?offset=" + offset, RequestBody.create(data, BINARY));
