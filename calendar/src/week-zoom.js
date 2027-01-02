@@ -10,6 +10,7 @@ export function enableWeekZoom(element, calendar, { onStart, onEnd }) {
   let pinch
   let pending
   let observedScroller
+  let zoomedSlots
 
   const resizeObserver = new ResizeObserver(() => {
     const grid = observedScroller && getGrid(observedScroller.querySelector(weekBody))
@@ -24,7 +25,7 @@ export function enableWeekZoom(element, calendar, { onStart, onEnd }) {
   }
 
   function fitScale({ slots, scroller }) {
-    const rows = slots.querySelectorAll('.fc-timegrid-slot-lane').length
+    const rows = slots.querySelector('table').rows.length
     return Math.min(maxScale, scroller.clientHeight / (rows * unscaledSlotHeight))
   }
 
@@ -46,17 +47,30 @@ export function enableWeekZoom(element, calendar, { onStart, onEnd }) {
     const minimum = fitScale(grid)
     fitted = requestedScale <= minimum
     const nextScale = Math.max(minimum, Math.min(maxScale, requestedScale))
+    // Discard overshoot at either limit so reversing the pinch responds
+    // immediately, even after the whole day fits on screen.
+    if (pinch && requestedScale !== nextScale && requestedScale > 0) {
+      pinch.distance *= requestedScale / pinch.scale
+      pinch.scale = nextScale
+    }
     if (scale !== nextScale) {
       scale = nextScale
-      element.style.setProperty('--week-slot-scale', scale)
-      element.classList.toggle('week-zoom-compact', scale < 0.6)
+      // During a pinch, only the visible grid needs layout. The cached
+      // swipe pages inherit the final scale once the fingers lift.
+      if (pinch || zoomedSlots === slots) {
+        zoomedSlots = slots
+        slots.style.setProperty('--week-slot-scale', scale)
+      } else {
+        element.style.setProperty('--week-slot-scale', scale)
+      }
       element.classList.toggle('week-zoom-sparse', scale * 2 * unscaledSlotHeight < 13)
-      // Rebuild the slot measurements and space the labels out on short screens.
+      // Refresh event positions using the new slot measurements.
       calendar.setOption('slotLabelInterval', { hours: 1 })
     }
     const { top, height } = slots.getBoundingClientRect()
     if (fitted) scroller.scrollTop = 0
     else scroller.scrollTop += top + height * anchor - y
+    if (pinch && requestedScale !== nextScale) pinch.anchor = anchorAt(grid, y)
   }
 
   const capture = { capture: true, passive: false }
@@ -93,7 +107,15 @@ export function enableWeekZoom(element, calendar, { onStart, onEnd }) {
   function finishPinch() {
     if (!pinch) return
     pinch = null
-    requestAnimationFrame(onEnd)
+    requestAnimationFrame(() => {
+      if (pinch) return
+      if (zoomedSlots) {
+        element.style.setProperty('--week-slot-scale', scale)
+        zoomedSlots.style.removeProperty('--week-slot-scale')
+        zoomedSlots = null
+      }
+      onEnd()
+    })
   }
 
   element.addEventListener('touchend', finishPinch, true)
