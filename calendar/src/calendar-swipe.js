@@ -1,5 +1,5 @@
 import { eventHoldMs } from './event-hold.js'
-import { releaseVelocity, settleMotion } from './page-motion.js'
+import { releaseVelocity, settleMotion, turnsWeek } from './page-motion.js'
 
 const EDGE_GUARD = 14
 const TAP_TOLERANCE = 2.1
@@ -29,11 +29,29 @@ export function attachCalendarSwipe(element, {
   let scrollTimer
   let preparePending = false
   let heading = 1
-  let refilling = false
   const maxPreviews = depth * 2 + 1
-  const blocked = () => reducedMotion.matches || gesture || (settling && !refilling) || scrollTimer
+  const blocked = () => reducedMotion.matches || gesture || settling || scrollTimer
   const previews = new Map()
   element.classList.add('calendar-pager')
+
+  // Keep the two neighboring weeks composited just outside the clip.
+  // Align their vertical offsets at idle, before the next finger lands.
+  function stageNeighbors(grid, pages) {
+    if (!grid.querySelector('.fc-timeGridWeek-view')) return
+    const scroll = calendarScrollers(grid).map(node => node.scrollTop)
+    for (const [key, { host, revision: version }] of previews) {
+      const side = pages.find(([, wanted]) => wanted === key)?.[0]
+      if (version !== revision || Math.abs(side) !== 1) {
+        host.classList.remove('calendar-swipe-staged')
+        continue
+      }
+      calendarScrollers(host).forEach((node, i) => {
+        if (node.scrollTop !== scroll[i]) node.scrollTop = scroll[i] ?? 0
+      })
+      host.style.transform = `translate3d(${side * 100}%, 0, 0)`
+      host.classList.add('calendar-swipe-staged')
+    }
+  }
 
   function schedulePreviews() {
     if (preparePending || blocked()) return
@@ -47,6 +65,7 @@ export function attachCalendarSwipe(element, {
       const sides = [heading, -heading, 0]
       for (let i = 2; i <= depth; i++) sides.push(i * heading, -i * heading)
       const pages = sides.map(side => [side, previewKey(side)]).filter(([, key]) => key !== null)
+      stageNeighbors(grid, pages)
       // A view change can invalidate the layout during a transition. Never
       // recycle or refetch an animation layer until its owner releases it.
       const free = preview => !preview.host.classList.contains('calendar-swipe-visible')
@@ -113,6 +132,7 @@ export function attachCalendarSwipe(element, {
   }
 
   function refreshPreviews() {
+    for (const { host } of previews.values()) host.classList.remove('calendar-swipe-staged')
     revision++
     schedulePreviews()
   }
@@ -154,15 +174,15 @@ export function attachCalendarSwipe(element, {
     const from = page.offset
     const hasDestination = page.previews.some(([side]) => side === direction)
     const animations = []
+    let handoffTimer
     let committed = false
     const commit = () => {
       if (!direction || committed) return
       committed = true
       heading = direction
-      navigate(direction)
+      const ready = navigate(direction)
       calendarScrollers(page.grid).forEach((scroller, i) => { scroller.scrollTop = page.scroll[i] ?? 0 })
-      refilling = true
-      schedulePreviews()
+      return ready
     }
 
     // Only the owner may retire its layers. A new touch can finish this page
@@ -170,6 +190,7 @@ export function attachCalendarSwipe(element, {
     const complete = () => {
       if (interrupt !== complete) return
       interrupt = undefined
+      clearTimeout(handoffTimer)
       try {
         commit()
       } finally {
@@ -177,9 +198,11 @@ export function attachCalendarSwipe(element, {
         page.surface.style.removeProperty('transform')
         page.surface.classList.remove('calendar-swipe-visible')
         page.grid.classList.remove('calendar-swipe-live-hidden')
-        for (const [, host] of page.previews) host.classList.remove('calendar-swipe-visible')
+        for (const [, host] of page.previews) host.classList.remove('calendar-swipe-visible', 'calendar-swipe-staged')
+        if (direction) {
+          for (const { host } of previews.values()) host.classList.remove('calendar-swipe-staged')
+        }
         element.classList.remove('calendar-swiping')
-        refilling = false
         settling = false
         schedulePreviews()
       }
@@ -190,9 +213,10 @@ export function attachCalendarSwipe(element, {
       return
     }
 
-    // Track on the actual grid, so starting a drag never swaps the content
-    // under the finger. Only a committed page turn needs a stand-in.
-    const middle = direction && previewFor(0)
+    // Keep the live week on its existing compositor layer through release.
+    // Swapping in the center preview here stalled the first settling frames.
+    // Other views keep their existing early handoff.
+    const middle = direction && !page.week && previewFor(0)
     if (middle) {
       calendarScrollers(middle).forEach((scroller, i) => { scroller.scrollTop = page.scroll[i] ?? 0 })
       page.surface = middle
@@ -201,7 +225,8 @@ export function attachCalendarSwipe(element, {
       page.grid.classList.add('calendar-swipe-live-hidden')
       page.grid.style.removeProperty('transform')
     }
-    const { duration, easing } = settleMotion(!direction, Math.abs(target - from), Math.sign(target - from) * (page.velocity || 0))
+    const speed = Math.sign(target - from) * (page.velocity || 0)
+    const { duration, easing } = settleMotion(!direction, Math.abs(target - from), speed, page.week && page.width)
     try {
       for (const [side, node] of [[0, page.surface], ...page.previews]) {
         const shift = side * page.width
@@ -209,7 +234,16 @@ export function attachCalendarSwipe(element, {
           { transform: translate(from + shift) }, { transform: translate(target + shift) },
         ], { duration, easing, fill: 'both' }))
       }
-      Promise.allSettled(animations.map(animation => animation.finished)).then(complete)
+      Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+        if (interrupt !== complete) return
+        if (!page.week || !direction) return complete()
+        // The arriving layer stays painted while the live grid loads events.
+        // Restore its hit area immediately so a second swipe can interrupt.
+        animations[0].cancel()
+        page.grid.style.removeProperty('transform')
+        handoffTimer = setTimeout(complete, 800)
+        Promise.resolve(commit()).then(() => requestAnimationFrame(complete), complete)
+      })
       if (direction && page.surface !== page.grid) {
         // Prepare the live grid before the next touch can target its events.
         animations[0].ready.then(() => requestAnimationFrame(() => {
@@ -283,7 +317,9 @@ export function attachCalendarSwipe(element, {
   element.addEventListener('touchstart', event => {
     interrupt?.()
     if (gesture) cancel()
+    // During a turn the inert incoming page passes touches to the pager.
     const grid = event.target.closest('.fc-view-harness')
+      ?? (event.target === element && element.querySelector(':scope > .fc-view-harness'))
     if (settling || !canPage() || event.touches.length !== 1 || !grid
         || event.target.closest('button, input, select, textarea')) return
     const finger = event.changedTouches[0]
@@ -340,6 +376,7 @@ export function attachCalendarSwipe(element, {
 
   function prepareDrag(page) {
     page.width = page.grid.clientWidth
+    page.week = Boolean(page.grid.querySelector?.('.fc-timeGridWeek-view'))
     page.scroll = calendarScrollers(page.grid).map(scroller => scroller.scrollTop)
     page.moving = !reducedMotion.matches
   }
@@ -414,7 +451,8 @@ export function attachCalendarSwipe(element, {
     page.velocity = speed
     const flick = Math.abs(dx) >= 16 && Math.sign(dx) * speed >= FLICK_SPEED
     const farEnough = Math.abs(dx) >= Math.min(76, page.width * .22)
-    const direction = !event.touches.length && finger.identifier === page.finger.identifier && (flick || farEnough)
+    const advance = page.week ? turnsWeek(dx, page.width, speed, elapsed) : flick || farEnough
+    const direction = !event.touches.length && finger.identifier === page.finger.identifier && advance
       ? (dx < 0 ? 1 : -1) : 0
     settling = true
     if (event.cancelable) event.preventDefault()

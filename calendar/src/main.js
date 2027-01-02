@@ -881,8 +881,13 @@ const monthGridOptions = {
   height: 'auto', fixedWeekCount: false, eventDisplay: 'none',
 }
 
+let liveEventsReady
 const calendarSwipe = attachCalendarSwipe($('#calendar'), {
-  navigate: direction => direction > 0 ? calendar.next() : calendar.prev(),
+  navigate: direction => {
+    if (direction > 0) calendar.next()
+    else calendar.prev()
+    return liveEventsReady
+  },
   renderPreview: (host, direction) => renderSwipePreview(host, direction, calendar, calendarGridOptions, calendarSwipeEvents),
   previewKey: direction => previewKey(calendar, direction),
   canPage: () => !draggingEvent,
@@ -948,7 +953,12 @@ const calendar = new Calendar($('#calendar'), {
     if (monthPreview && !$('#calendar-sidebar').hidden) syncMonthPreview()
   },
   headerToolbar: narrowCalendar.matches ? false : fullToolbar,
-  events: (range, success, failure) => calendarSwipeEvents.load(range).then(success).catch(error => { status.textContent = error.message; failure(error) }),
+  events: (range, success, failure) => {
+    liveEventsReady = calendarSwipeEvents.load(range).then(success).catch(error => {
+      status.textContent = error.message
+      failure(error)
+    })
+  },
   eventClick: info => {
     if (calendarSwipe.isPaging() || document.querySelector('dialog:modal')) return
     const { href, pending, etag } = info.event.extendedProps

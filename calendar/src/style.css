@@ -104,7 +104,7 @@ body {
 #calendar .fc-event-mirror::after { display: none; }
 
 .calendar-pager { position: relative; }
-.calendar-swiping { overflow: clip; }
+.calendar-swiping, .calendar-pager:has(> .calendar-swipe-staged) { overflow: clip; }
 .calendar-swiping > .fc-view-harness, .calendar-swipe-visible { will-change: transform; }
 @media (pointer: coarse) {
   .calendar-pager > .fc-view-harness { will-change: transform; }
@@ -117,7 +117,7 @@ body {
   pointer-events: none;
   background: var(--theme-surface);
 }
-.calendar-swipe-visible { visibility: visible; }
+.calendar-swipe-staged, .calendar-swipe-visible { visibility: visible; will-change: transform; }
 .calendar-swipe-live-hidden { opacity: 0; }
 .calendar-swipe-preview > .fc-view-harness { width: 100%; }
 
@@ -414,3 +414,9 @@ button.delete-confirm:enabled:hover { background: var(--danger); border-color: v
   .calendar-navigation { justify-content: space-between; }
   #calendar-date { font-size: .88rem; padding-inline: 0; }
 }
+
+/* FullCalendar toggles body.style.userSelect at touch-down and cancellation.
+   Keep the inherited value stable across the live and cached week grids. */
+body { user-select: none; }
+body > main, body > dialog, input, textarea { user-select: text; }
+.calendar-pager { user-select: none; }
