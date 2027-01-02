@@ -21,6 +21,10 @@ Walk maps place photos with available GPS metadata within 50 meters of the route
 
 ## Automatic Wi-Fi sync
 
+For this desktop, the calendar uses its Tailscale HTTPS address first. If name resolution or connection establishment fails, the app tries the same RustiCal instance on the home network over HTTPS on port 8443. The fallback is restricted to the configured desktop hostname and checks the private calendar CA public key in addition to normal HTTPS verification. Keep both endpoints and the CA pin in `CalendarConnection.java` in sync when changing servers. The original account address still identifies saved events and pending changes.
+
+**Retry connection** shows connection progress, reports success as event sync starts, and displays the reason for a failed connection above the button.
+
 Open **Library sources → Library sync** to see the last calendar snapshot, walk and journal sync, and original upload progress. **Sync all** requests a fresh sync. The app asks before a manual transfer of originals on a metered network.
 
 When Wi-Fi becomes available the phone requests a calendar refresh, enabled walk exports and a library sync. Android may defer jobs. The library jobs also run periodically, with a requested interval of 15 minutes. A paired desktop receives walks, grouping information and photo dates. Its journal, walks and photo dates come back to the phone. The calendar uses the saved RustiCal account independently of library pairing. Offline edits retain their normal conflict checks.

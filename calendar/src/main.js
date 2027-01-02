@@ -2236,7 +2236,7 @@ async function restoreCalendar(forceSync = false) {
       manualAccount = undefined
       AndroidTimeline.syncNotice('Calendar unavailable. Saved changes remain on this phone.')
     }
-    if (error.status === 401 && AndroidTimeline.forgetCalendarAccount()) {
+    if (error.status === 401 && !pendingEvents.length && AndroidTimeline.forgetCalendarAccount()) {
       const account = historyAccount()
       sessionStorage.removeItem(legacyCredentialsKey)
       auth = null
@@ -2255,6 +2255,7 @@ async function restoreCalendar(forceSync = false) {
       retryConnection.hidden = true
     } else if (error.unavailable) {
       useOfflineCalendar()
+      status.textContent = error.message
     } else {
       status.textContent = error.message
       retryConnection.hidden = false
@@ -2268,7 +2269,20 @@ async function restoreCalendar(forceSync = false) {
   }
 }
 
-retryConnection.addEventListener('click', reconnectCalendar)
+retryConnection.addEventListener('click', async () => {
+  retryConnection.textContent = 'Connecting…'
+  status.textContent = ''
+  try {
+    await restoreCalendar(true)
+    if (connection === 'online' && retryConnection.hidden) {
+      AndroidTimeline.syncNotice('Calendar connected. Syncing events…')
+    } else {
+      AndroidTimeline.syncNotice('Calendar connection failed. Check the message above Retry.')
+    }
+  } finally {
+    retryConnection.textContent = 'Retry connection'
+  }
+})
 $('#disconnect').addEventListener('click', async () => {
   if (!AndroidTimeline.forgetCalendarAccount()) {
     settingsMessage.textContent = 'Could not clear the saved sign-in. Try again.'

@@ -1,6 +1,7 @@
 package io.github.lifetimeline;
 
 import okhttp3.Call;
+import okhttp3.CertificatePinner;
 import okhttp3.Callback;
 import okhttp3.Credentials;
 import okhttp3.HttpUrl;
@@ -24,7 +25,31 @@ final class CalendarConnection {
             "GET", "PROPFIND", "REPORT", "PROPPATCH", "MKCALENDAR", "PUT", "DELETE");
     private static final Set<String> HEADERS = Set.of("depth", "if-match", "if-none-match");
 
+    // Both endpoints proxy the same RustiCal instance. Keep the saved origin
+    // stable so offline drafts and history stay attached to the same account.
+    private static final String DESKTOP = "christiansdesktop.taila63aa6.ts.net";
+    private static final String HOME = "192.168.178.59";
     private final OkHttpClient client = new OkHttpClient.Builder()
+            // A different Wi-Fi network could reuse the same private address.
+            .certificatePinner(new CertificatePinner.Builder()
+                    .add(HOME, "sha256/V84X9DVVCVe6EowCiof2hfmEwYz2TM53zZ9WYHjAXIQ=")
+                    .build())
+            .addInterceptor(chain -> {
+                Request request = chain.request();
+                HttpUrl url = request.url();
+                try {
+                    return chain.proceed(request);
+                } catch (java.net.UnknownHostException | java.net.ConnectException failure) {
+                    // Only retry failures before sending the request. Never replay
+                    // a write after an ambiguous response or a TLS failure.
+                    if (!DESKTOP.equals(url.host()) || url.port() != 443 || chain.call().isCanceled()) {
+                        throw failure;
+                    }
+                    HttpUrl local = url.newBuilder().host(HOME).port(8443).build();
+                    return chain.withConnectTimeout(3, TimeUnit.SECONDS)
+                            .proceed(request.newBuilder().url(local).build());
+                }
+            })
             .followRedirects(false)
             .followSslRedirects(false)
             .callTimeout(60, TimeUnit.SECONDS)
@@ -65,8 +90,12 @@ final class CalendarConnection {
                     ? null : RequestBody.create(data, contentType);
             client.newCall(request.method(method, payload).build()).enqueue(new Callback() {
                 @Override public void onFailure(Call call, IOException exception) {
+                    String reason = exception instanceof javax.net.ssl.SSLException ? "HTTPS verification failed"
+                            : exception instanceof java.net.UnknownHostException ? "Server name not found"
+                            : exception instanceof java.io.InterruptedIOException ? "Connection timed out"
+                            : "Connection failed";
                     complete.accept(TimelineLibrary.object("unavailable", !call.isCanceled(),
-                            "error", "Could not reach RustiCal. Check the HTTPS address and connection."));
+                            "error", reason + " for " + origin.host() + ":" + origin.port() + "."));
                 }
 
                 @Override public void onResponse(Call call, Response response) {
