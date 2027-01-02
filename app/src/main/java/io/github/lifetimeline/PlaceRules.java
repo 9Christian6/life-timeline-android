@@ -12,6 +12,18 @@ final class PlaceRules {
         prefs = context.getSharedPreferences("movement_rules", Context.MODE_PRIVATE);
     }
 
+    private String cachedRules;
+    private List<Place> cachedPlaces;
+
+    Place nearest(TrackStore.Point point) {
+        String encoded = prefs.getString("places", "[]");
+        if (!encoded.equals(cachedRules)) {
+            cachedPlaces = places();
+            cachedRules = encoded;
+        }
+        return Movement.nearest(cachedPlaces, point);
+    }
+
     List<Place> places() {
         List<Place> result = new ArrayList<>();
         try {

@@ -9,9 +9,9 @@ Life Timeline brings the desktop [Life Timeline with Calendar](https://github.co
 - **Timeline** groups photos, videos, journal entries and walks by date. Expand a day’s sections to see additional media, read full entries or open its walk map. Sort by date, jump to a month or drag the month scrollbar while it is visible.
 - **Photos** shows the media library. Swipe between photos and videos from the same day. **Original** saves a copy of the source file. Videos play in the device’s native player.
 - **Journal** shows full entries alongside thumbnails from the same day.
-- **Walks** opens on **Daily activity** with walking routes and destinations reached on foot or by car. Saved and imported walks appear on their recorded dates alongside walks from the daily log. Scroll the day cards from newest to oldest, or drag the scrollbar on the right to jump between months. When the history spans one month, the scrollbar jumps between recorded days. Undated recordings appear in their own card at the end. The Walks tab also contains tracking, merging, and automatic calendar export controls. Walks recorded on the phone appear in Timeline and are copied to the desktop by the existing USB sync. While enabled, the foreground service requests locations every 12 seconds during movement and every 45 seconds when idle. Android may delay or omit fixes. This can increase battery use. Daily CSV files in app-private storage retain timestamp, local time, estimated activity, coordinates in hundred-thousandths of a degree and accuracy in meters until app data is cleared. They are excluded from walk sync and calendar exports. Stop tracking from Walks or the notification.
+- **Walks** opens on **Daily activity** with walking routes and destinations reached on foot or by car. Saved and imported walks appear on their recorded dates alongside walks from the daily log. Scroll the day cards from newest to oldest, or drag the scrollbar on the right to jump between months. When the history spans one month, the scrollbar jumps between recorded days. Undated recordings appear in their own card at the end. The Walks tab also contains tracking, merging, and automatic calendar export controls. Walks recorded on the phone appear in Timeline and are copied to the desktop by the existing USB sync. While enabled, the foreground service requests locations every 12 seconds during movement and every 45 seconds when idle. Android may delay or omit fixes. This can increase battery use. Daily CSV files in app-private storage retain timestamp, local time, estimated activity, coordinates in hundred-thousandths of a degree and accuracy in meters until app data is cleared. Paired activity backup includes these logs. Calendar exports exclude them. Stop tracking from Walks or the notification.
 
-A walk needs three minutes of movement, 200 meters of travel and a point at least 100 meters from the start. One-way walks count. Stops away from the start can stay open for two hours if walking resumes nearby (75 meters for long stops). Completed loops close after two minutes. Transport ends an outing and blocks automatic merges. Android activity events take priority for driving and cycling. Speed alone can also suggest driving at 8 m/s or more, so fast bikes and trains can be mislabeled. The app uses how you arrived and where you resumed walking, without looking up venue names. Existing recordings are grouped on read, preserving originals and manual merges.
+A walk needs three minutes of movement, 200 meters of travel and a point at least 100 meters from the start. One-way walks count. A pause keeps the walk open. Walking again after a break continues the same recording once movement is confirmed. The default inactivity limits are 90 minutes at a saved destination or back near the start, two hours elsewhere and up to four hours without reliable evidence of a stop. Confirmed transport ends the session. See [walk sessions and visits](docs/walk-sessions.md) for tuning and recovery. Existing recordings are grouped on read, preserving originals and manual merges.
 
 Tap **Pan and zoom map** to enable gestures and **Done moving map** to resume scrolling through the day. The selected walk shows distance, recorded duration, and average speed above the map. Tap a route or its legend entry to focus it and update the metrics. Distance is available for untimed routes. **Details** opens the walk and its original recordings. Previously recorded parts that belong to one outing appear together in Timeline and Walks, including manual merges from recording history.
 
@@ -73,13 +73,14 @@ Tap an activity to zoom, change its label for that interval, or save its locatio
 A saved place uses the center of the stop or the last point of a movement.
 Choose a name, activity and radius (20–500 m). For example, save your climbing gym
 as Bouldering. This label is an inference from your visit, not an exercise measurement.
-A three-minute visit ends a live walk at a destination. Choose Sightseeing to allow
-a walk to continue through the stop. Short approaches beside a drive or bike ride
+In a recorded walk, open **Details → Visited places** for stops of at least three
+minutes. A saved place supplies its name and activity. Sightseeing uses the longer
+ordinary pause allowance away from the starting point. Short approaches beside a drive or bike ride
 are labeled incidental. Location gaps over two minutes break map lines.
 
 **Places** lists saved rules and suggests locations visited for at least ten minutes on
 two distinct days. Review the coordinates before naming a place. Edit or forget a rule
-there. Rules and manual interval corrections are private to the phone. Daily history
+there. Paired activity backups include rules and corrections. Daily history
 is recalculated when opened using the original CSV observations. Corrections take
 priority over place labels and can be reset. Existing exported walks, calendar events
 and previously recorded walk boundaries are left intact. Map tiles come from
@@ -89,8 +90,9 @@ Run the standalone movement regression checks with JDK 17 from the project root.
 
 ```sh
 classes=$(mktemp -d)
-javac -d "$classes" app/src/main/java/io/github/lifetimeline/{DayLog,Movement,OutingBoundary,TrackStore,WalkCandidate}.java tests/WalkRegression.java
+javac -d "$classes" app/src/main/java/io/github/lifetimeline/{DayLog,Movement,OutingBoundary,TrackStore,WalkCandidate,VisitTracker,WalkSession,TransportEvidence,SessionFiles}.java tests/{WalkRegression,WalkSessionRegression}.java
 java -ea -cp "$classes" io.github.lifetimeline.WalkRegression
+java -ea -cp "$classes" io.github.lifetimeline.WalkSessionRegression
 ```
 
 ### Library data and recovery

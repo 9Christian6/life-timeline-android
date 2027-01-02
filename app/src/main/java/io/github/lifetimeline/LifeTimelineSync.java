@@ -318,7 +318,7 @@ final class LifeTimelineSync {
                     boolean ownCatalog = !includeOriginals || catalogLock.tryLock();
                     if (ownCatalog) {
                         try {
-                            if (!syncCatalog(context, settings, server, cache, cancelled, deadline, conflicts)) return true;
+                            if (!syncCatalog(context, settings, server, cache, cancelled, deadline, conflicts, identity.optBoolean("visits"))) return true;
                             if (!cancelled.getAsBoolean()) {
                                 if (conflicts.isEmpty()) {
                                     state.edit().putString("catalog-status", "Up to date")
@@ -426,7 +426,7 @@ final class LifeTimelineSync {
     }
 
     private static boolean syncCatalog(Context context, Settings settings, String server, SQLiteDatabase cache,
-                                       BooleanSupplier cancelled, long deadline, ArrayList<String> conflicts)
+                                       BooleanSupplier cancelled, long deadline, ArrayList<String> conflicts, boolean supportsVisits)
             throws IOException, JSONException, GeneralSecurityException {
         TrackStore tracks = new TrackStore(context.getFilesDir());
         var walks = new ArrayList<>(tracks.list());
@@ -435,6 +435,13 @@ final class LifeTimelineSync {
             Source source = new Source("walk/" + name + "/" + walk.modifiedMillis() + "/" + walk.bytes(),
                     "walk", name, "", walk.bytes(), walk.startMillis(), () -> Files.newInputStream(walk.file().toPath()));
             if (!verified(cache, server, source.key()) && !uploadOrPreserve(settings, server, cache, source, cancelled, deadline, conflicts)) return false;
+            File visits = new File(walk.file().getParentFile(), name + SessionFiles.SUFFIX);
+            if (supportsVisits && !conflicts.contains(name) && visits.isFile()) {
+                Source extra = new Source("visits/" + name + "/" + visits.lastModified() + "/" + visits.length(),
+                        "visits", visits.getName(), "", visits.length(), 0, () -> Files.newInputStream(visits.toPath()));
+                if (!verified(cache, server, extra.key())
+                        && !uploadOrPreserve(settings, server, cache, extra, cancelled, deadline, conflicts)) return false;
+            }
         }
         JSONArray outings = new JSONArray();
         for (var outing : tracks.history(walks, new HashMap<>(), TimelineLibrary.manualWalkGroups(context))) {

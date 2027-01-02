@@ -8,7 +8,6 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -61,6 +60,13 @@ final class TrackStore {
     private final File transport;
 
     void recordBoundary(long time) throws IOException {
+        // A crash after publication can replay the last checkpoint.
+        if (transport.length() >= Long.BYTES) {
+            try (var tail = new java.io.RandomAccessFile(transport, "r")) {
+                tail.seek(tail.length() - Long.BYTES);
+                if (tail.readLong() == time) return;
+            }
+        }
         try (DataOutputStream out = new DataOutputStream(new FileOutputStream(transport, true))) {
             out.writeLong(time);
         }
@@ -116,6 +122,14 @@ final class TrackStore {
     }
 
     void save(WalkCandidate candidate) throws IOException {
+        String name = candidate.startMillis() + "-" + java.util.concurrent.ThreadLocalRandom.current()
+                .nextLong(Long.MAX_VALUE) + TIMED_SUFFIX;
+        save(candidate, name, List.of());
+    }
+
+    void save(WalkCandidate candidate, String filename, List<VisitTracker.Visit> visits) throws IOException {
+        if (!validName(filename) || !filename.startsWith(candidate.startMillis() + "-"))
+            throw new IOException("Session name does not match route");
         if (!directory.isDirectory() && !directory.mkdirs()) {
             throw new IOException("Cannot create walk directory");
         }
@@ -130,15 +144,10 @@ final class TrackStore {
             previous = next;
         }
 
-        // A pending file is ignored by history, exports, and the calendar job.
-        File staged = File.createTempFile(candidate.startMillis() + "-", ".pending", directory);
-        String filename = staged.getName().replace(".pending", TIMED_SUFFIX);
-        try {
-            Files.write(staged.toPath(), bytes.toByteArray());
-            Files.move(staged.toPath(), new File(directory, filename).toPath(), StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(staged.toPath());
-        }
+        byte[] route = bytes.toByteArray();
+        // Publish the route last so readers see either a complete session or nothing.
+        var target = directory.toPath().resolve(filename);
+        SessionFiles.publish(target, route, visits);
     }
 
     List<HistoryWalk> history(Map<Walk, Summary> cache, Map<String, String> manualGroups) {

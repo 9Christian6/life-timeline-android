@@ -41,11 +41,9 @@ public final class WalkService extends Service implements LocationListener {
     private static final String RECORDING = "Checking whether this is a walk";
     private static final String WAITING_FOR_LOCATION = "Walk detected · waiting for a location";
     private static final int NOTIFICATION_ID = 1;
-    private static final long WALK_INTERVAL_MS = 12_000;
-    private static final long IDLE_INTERVAL_MS = 45_000;
+    private static final WalkSession.Policy POLICY = WalkSession.Policy.DEFAULT;
     private static final long MAX_GAP_MS = 120_000;
-    private static final long FALLBACK_PAUSE_MS = 75_000;
-    private static final float MAX_WALK_SPEED = 3.2f;
+    private static final long PROBE_MS = 75_000;
     private static final float MIN_MOVEMENT_METERS = 10f;
 
     // Activity, receiver and service run in the same process, on the main thread.
@@ -56,16 +54,19 @@ public final class WalkService extends Service implements LocationListener {
     private static WalkService active;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable finishAfterPause = this::onWalkingPause;
+    private final Runnable finishAfterPause = this::onDeadline;
     private LocationManager locationManager;
     private NotificationManager notifications;
     private TrackStore store;
     private DayLog dayLog;
     private PlaceRules rules;
-    private Movement.Place nearby;
-    private long enteredAt;
-    private boolean atDestination;
-    private final DayLog.Visit visit = new DayLog.Visit();
+    private WalkSession session;
+    private SessionFiles sessions;
+    private long epoch;
+    private long checkpointTime;
+    private long probeUntil;
+    private long lastProbe;
+    private final TransportEvidence transport = new TransportEvidence();
     private Location journalPrevious;
     private long drivingUntil;
     private boolean transportRecorded;
@@ -80,24 +81,13 @@ public final class WalkService extends Service implements LocationListener {
         }
     }
     private PendingIntent transitions;
-    private boolean fallback;
     private boolean classifiedWalking;
     private boolean inVehicle;
     private boolean onBicycle;
-    private boolean fallbackMoving;
-    private boolean reconnecting;
     private boolean stopped;
     private long armedAtNanos;
-    private long walkingSinceNanos;
     private long lastTransitionNanos;
     private long locationInterval;
-
-    private Location previousFix;
-    private Location candidateStart;
-    private Location candidateMiddle;
-    private Location lastPoint;
-    private Location resumingAt;
-    private WalkCandidate candidate;
 
     static boolean isDetectionRequested(Context context) {
         return context.getSharedPreferences("walk_settings", MODE_PRIVATE).getBoolean(DETECTION_REQUESTED, false);
@@ -140,8 +130,21 @@ public final class WalkService extends Service implements LocationListener {
 
         active = this;
         enabled = true;
-        walkingSinceNanos = armedAtNanos = SystemClock.elapsedRealtimeNanos();
-        startFallback();
+        armedAtNanos = SystemClock.elapsedRealtimeNanos();
+        epoch = System.currentTimeMillis() - SystemClock.elapsedRealtime();
+        sessions = new SessionFiles(getFilesDir());
+        try {
+            session = sessions.restore(POLICY);
+        } catch (IOException | IllegalArgumentException error) {
+            fail("Cannot recover the unfinished walk. Check device storage", error);
+            return START_NOT_STICKY;
+        }
+        session.tick(now());
+        if (session.state() == WalkSession.State.FINALIZING) finishCandidate();
+        if (stopped) return START_NOT_STICKY;
+        scheduleDeadline();
+        setStatus(session.active() ? "Resuming walk detection" : "Recording daily locations");
+        requestLocations(session.interval(false));
         if (!stopped && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)
                 == PackageManager.PERMISSION_GRANTED) registerTransitions();
         return START_STICKY;
@@ -160,13 +163,9 @@ public final class WalkService extends Service implements LocationListener {
                 transition(DetectedActivity.ON_BICYCLE, ActivityTransition.ACTIVITY_TRANSITION_EXIT)));
         try {
             ActivityRecognition.getClient(this).requestActivityTransitionUpdates(request, transitions)
-                    .addOnFailureListener(error -> {
-                        Log.w("LocationTracker", "Activity recognition unavailable", error);
-                        if (!stopped) startFallback();
-                    });
+                    .addOnFailureListener(error -> Log.w("LocationTracker", "Activity recognition unavailable", error));
         } catch (SecurityException error) {
             Log.w("LocationTracker", "Activity recognition unavailable", error);
-            startFallback();
         }
     }
 
@@ -208,38 +207,50 @@ public final class WalkService extends Service implements LocationListener {
         }
         if (classifiedWalking == wasWalking && usingTransport() == wasTransport) return;
 
-        fallback = !classifiedWalking && !usingTransport();
-        walkingSinceNanos = capturedAt;
         if (usingTransport()) {
             classifiedWalking = false;
-            markTransport(System.currentTimeMillis() - (SystemClock.elapsedRealtimeNanos() - capturedAt) / 1_000_000);
-            if (stopped) return;
-            finishCandidate();
-            pauseTrack();
+            probeUntil = now() + PROBE_MS;
+            session.pause();
             setStatus(inVehicle ? "Driving" : "Cycling");
-            requestLocations(WALK_INTERVAL_MS);
         } else {
-            drivingUntil = 0;
-            transportRecorded = false;
-            pauseTrack();
+            if (wasTransport) {
+                drivingUntil = 0;
+                transportRecorded = false;
+            }
+            if (!classifiedWalking) session.pause();
+            else probeUntil = now() + PROBE_MS;
             setStatus(classifiedWalking ? WAITING_FOR_LOCATION : "Recording daily locations");
-            requestLocations(classifiedWalking ? WALK_INTERVAL_MS : IDLE_INTERVAL_MS);
         }
+        checkpoint(true);
+        scheduleDeadline();
+        adjustSampling();
     }
 
-    private boolean usingTransport() {
-        return inVehicle || onBicycle;
+    private boolean usingTransport() { return inVehicle || onBicycle; }
+
+    private long now() { return epoch + SystemClock.elapsedRealtime(); }
+
+    private void adjustSampling() {
+        requestLocations(session.interval(now() < probeUntil));
     }
 
-    private void startFallback() {
-        if (fallback || stopped || classifiedWalking || usingTransport()) return;
-        fallback = true;
-        setStatus("Recording daily locations");
-        requestLocations(IDLE_INTERVAL_MS);
+    // Balanced providers sometimes supply only cell-tower positions. Briefly
+    // refine them when moving, or after losing usable fixes in a live walk.
+    private void refineIfNeeded(long time, boolean displaced) {
+        long cooldown = displaced ? 180_000 : 5 * 60_000;
+        if ((displaced || session.active()) && time - lastProbe >= cooldown && now() >= probeUntil) {
+            lastProbe = time;
+            probeUntil = now() + PROBE_MS;
+            scheduleDeadline();
+        }
     }
 
     private void requestLocations(long interval) {
         if (interval == locationInterval || stopped) return;
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            fail("Precise location is required to resume detection", null);
+            return;
+        }
         locationManager.removeUpdates(this);
         locationInterval = interval;
         if (interval == 0) return;
@@ -251,8 +262,10 @@ public final class WalkService extends Service implements LocationListener {
             return;
         }
 
+        boolean idle = interval == POLICY.idleInterval();
         LocationRequest request = new LocationRequest.Builder(interval)
-                .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                .setQuality(idle ? LocationRequest.QUALITY_BALANCED_POWER_ACCURACY : LocationRequest.QUALITY_HIGH_ACCURACY)
+                .setMaxUpdateDelayMillis(idle ? interval * 2 : 0)
                 .setMinUpdateIntervalMillis(interval)
                 .build();
         try {
@@ -264,34 +277,35 @@ public final class WalkService extends Service implements LocationListener {
     }
 
     @Override public void onProviderDisabled(String provider) {
-        pauseTrack();
+        if (stopped) return;
+        session.pause();
+        probeUntil = 0;
+        checkpoint(true);
+        scheduleDeadline();
         setStatus("Turn on Android location to resume");
     }
 
     @Override public void onProviderEnabled(String provider) {
         if (stopped) return;
-        if (usingTransport()) {
-            setStatus(inVehicle ? "Driving" : "Cycling");
-        } else if (fallback) {
-            requestLocations(IDLE_INTERVAL_MS);
-            setStatus("Recording daily locations");
-        } else if (classifiedWalking) {
-            setStatus(WAITING_FOR_LOCATION);
-        }
+        probeUntil = now() + PROBE_MS;
+        scheduleDeadline();
+        adjustSampling();
+        setStatus(session.active() ? WAITING_FOR_LOCATION : "Recording daily locations");
     }
 
     @Override public void onLocationChanged(Location fix) {
         if (stopped) return;
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            fail("Precise location is required to resume detection", null);
+            return;
+        }
         long ageMs = (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) / 1_000_000;
-        if (ageMs > 30_000 || fix.getElapsedRealtimeNanos() < armedAtNanos
-                || !fix.hasAccuracy() || fix.getAccuracy() > 100
+        if (ageMs > MAX_GAP_MS || ageMs < -1000 || fix.getElapsedRealtimeNanos() < armedAtNanos
+                || !fix.hasAccuracy() || !Float.isFinite(fix.getAccuracy()) || fix.getAccuracy() > 100
                 || !Double.isFinite(fix.getLatitude()) || !Double.isFinite(fix.getLongitude())) {
-            Location movingAnchor = fallbackMoving ? lastPoint : candidateMiddle;
-            if (fallback && movingAnchor != null
-                    && (SystemClock.elapsedRealtimeNanos() - movingAnchor.getElapsedRealtimeNanos())
-                            / 1_000_000 > FALLBACK_PAUSE_MS) {
-                idleFallback();
-            }
+            if (ageMs >= 0 && ageMs <= MAX_GAP_MS && fix.hasAccuracy() && fix.getAccuracy() > 100)
+                refineIfNeeded(now(), fix.hasSpeed() && fix.getSpeed() >= 0.5);
+            adjustSampling();
             return;
         }
 
@@ -306,168 +320,62 @@ public final class WalkService extends Service implements LocationListener {
             double meters = prior.distanceTo(fix);
             double seconds = elapsedMillis(prior, fix) / 1000.0;
             speed = Math.max(speed, (meters - prior.getAccuracy() - fix.getAccuracy()) / seconds);
-            if (speed < 0.4) speed = Math.min(MAX_WALK_SPEED, meters / seconds);
+            if (speed < 0.4) speed = Math.min(POLICY.speedLimit(), meters / seconds);
         }
         DayLog.Mode mode = DayLog.classify(inVehicle, onBicycle, classifiedWalking, speed, moved);
-        if (!usingTransport() && mode == DayLog.Mode.Driving) drivingUntil = elapsedMillis(fix) + 60_000;
-        if (!usingTransport() && elapsedMillis(fix) < drivingUntil) mode = DayLog.Mode.Driving;
+        long time = epoch + elapsedMillis(fix);
+        // A single speed spike or transition is not enough to cut a route.
+        var sample = new WalkSession.Fix(time, point(fix), fix.getAccuracy());
+        boolean confirmed = transport.confirmed(sample, usingTransport(), speed, POLICY);
+        if (!usingTransport() && confirmed) drivingUntil = time + 60_000;
+        if (time < drivingUntil) mode = DayLog.Mode.Driving;
         if (prior == null && !usingTransport() && mode == DayLog.Mode.Stationary) mode = DayLog.Mode.Unknown;
-        DayLog.Mode observation = mode;
-        Movement.Place site = usingTransport() || mode == DayLog.Mode.Driving || fix.getAccuracy() > 50
-                ? null : Movement.nearest(rules.places(), point(fix));
-        if (prior == null || !java.util.Objects.equals(nearby, site)) {
-            enteredAt = elapsedMillis(fix);
-            nearby = site;
-            atDestination = false;
-        }
-        boolean knownVisit = site != null && elapsedMillis(fix) - enteredAt >= Movement.DWELL;
-        if (knownVisit && site.destination() && !atDestination) {
-            finishCandidate();
-            // Keep walks to and from a destination separate when history is regrouped.
-            try {
-                store.recordBoundary(fix.getTime());
-            } catch (IOException error) {
-                fail("Could not save visit boundary", error);
-                return;
-            }
-            atDestination = true;
-        }
-        boolean visiting = false;
-        if (prior == null || usingTransport() || mode == DayLog.Mode.Driving) visit.reset();
-        else if (knownVisit || (fix.getAccuracy() <= 30 && visit.staying(elapsedMillis(fix), point(fix)))) {
-            visiting = true;
-            mode = DayLog.Mode.Stationary;
-            pauseTrack();
-            requestLocations(IDLE_INTERVAL_MS);
-            setStatus(knownVisit ? "Visiting · " + site.activity() : "Recording daily locations · stopped here");
-        }
         try {
-            dayLog.append(fix.getTime(), point(fix), fix.getAccuracy(), observation);
+            dayLog.append(fix.getTime(), point(fix), fix.getAccuracy(), mode);
         } catch (IOException error) {
             fail("Could not save daily locations. Check device storage", error);
             return;
         }
-        if (usingTransport() || mode == DayLog.Mode.Driving) {
-            markTransport(fix.getTime());
-            if (stopped) return;
-            finishCandidate();
-            pauseTrack();
-            setStatus(onBicycle ? "Cycling" : "Driving");
-            requestLocations(WALK_INTERVAL_MS);
+
+        if (usingTransport() || time < drivingUntil) {
+            if (time < drivingUntil || confirmed) {
+                markTransport(fix.getTime());
+                if (stopped) return;
+                if (session.active()) finishCandidate();
+                else session.pause();
+                if (stopped) return;
+                // Keep the existing daily movement detail while actually moving.
+                if (moved) probeUntil = time + PROBE_MS;
+                scheduleDeadline();
+                setStatus(onBicycle ? "Cycling" : "Driving");
+            }
+            adjustSampling();
             return;
         }
         transportRecorded = false;
-        if (drivingUntil != 0) {
-            drivingUntil = 0;
-            setStatus("Recording daily locations");
-            requestLocations(classifiedWalking ? WALK_INTERVAL_MS : IDLE_INTERVAL_MS);
-        }
-        if (fix.getAccuracy() > 30 || fix.getElapsedRealtimeNanos() < walkingSinceNanos) return;
-        if (visiting) return;
-        if (classifiedWalking) requestLocations(WALK_INTERVAL_MS);
-        Location previous = previousFix;
-        if (previous != null && elapsedMillis(previous, fix) < 5_000) return;
-        if (previous != null && elapsedMillis(previous, fix) > MAX_GAP_MS) {
-            if (fallback) {
-                idleFallback();
-            } else {
-                pauseTrack();
-                setStatus(WAITING_FOR_LOCATION);
-            }
-            previous = null;
-        }
-        previousFix = fix;
-
-        if (tooFast(previous, fix)) {
-            if (fallback) {
-                idleFallback();
-            } else {
-                pauseTrack();
-                setStatus("Walk detected · waiting for walking pace");
-            }
+        if (speed > POLICY.speedLimit() || fix.getAccuracy() > POLICY.accuracy()) {
+            // Periodically refine displaced network fixes when recognition isn't available.
+            if (fix.getAccuracy() > POLICY.accuracy()) refineIfNeeded(time, moved || speed >= 0.5);
+            adjustSampling();
             return;
         }
-        if (fallback) recordFallback(previous, fix);
-        else recordClassified(fix);
-    }
-
-    private void recordClassified(Location fix) {
-        if (stopped) return;
-        long elapsed = elapsedMillis(fix);
-        TrackStore.Point next = point(fix);
-        if (lastPoint != null && elapsedMillis(lastPoint, fix) <= 0) return;
-        if (candidate != null) {
-            boolean paused = reconnecting || elapsedMillis(lastPoint, fix) > OutingBoundary.SHORT_PAUSE_MS;
-            if (elapsedMillis(lastPoint, fix) > candidate.waitForResumeMillis()
-                    || resumingAt == null && !candidate.canContinue(elapsed, next, paused)) {
-                finishCandidate();
-            } else if (resumingAt == null && paused) {
-                resumingAt = fix;
-            }
+        var before = session.state();
+        Movement.Place site = rules.nearest(sample.point());
+        session.accept(sample, classifiedWalking, site);
+        if (session.state() == WalkSession.State.FINALIZING) {
+            finishCandidate();
+            if (stopped) return;
+            session.accept(sample, classifiedWalking, site);
         }
-        reconnecting = false;
-        if (lastPoint == null) {
-            lastPoint = fix;
-            return;
-        }
-        if (!separated(lastPoint, fix)) return;
-        if (candidate == null) {
-            candidate = new WalkCandidate(lastPoint.getTime(), elapsedMillis(lastPoint), point(lastPoint));
-        }
-        long breakMillis = resumingAt == null ? 0 : elapsedMillis(resumingAt) - elapsedMillis(lastPoint);
-        candidate.add(elapsed, next, breakMillis);
-        resumingAt = null;
-        lastPoint = fix;
-        handler.removeCallbacks(finishAfterPause);
-        handler.postDelayed(finishAfterPause, candidate.waitForResumeMillis());
-        setStatus(RECORDING);
-    }
-
-    private void recordFallback(Location previous, Location fix) {
-        if (fallbackMoving && lastPoint != null) {
-            if (elapsedMillis(lastPoint, fix) > FALLBACK_PAUSE_MS) {
-                idleFallback();
-                previousFix = fix;
-            } else {
-                recordClassified(fix);
-            }
-            return;
-        }
-
-        boolean moving = previous != null && separated(previous, fix)
-                && previous.distanceTo(fix) * 1_000 / elapsedMillis(previous, fix) >= 0.4f;
-        if (moving && candidateMiddle != null) {
-            Location start = candidateStart;
-            Location middle = candidateMiddle;
-            candidateStart = null;
-            candidateMiddle = null;
-            recordClassified(start);
-            recordClassified(middle);
-            recordClassified(fix);
-            fallbackMoving = lastPoint != null;
-        } else if (moving) {
-            candidateStart = previous;
-            candidateMiddle = fix;
-            setStatus("Checking for walking pace");
-            requestLocations(WALK_INTERVAL_MS);
-        } else if (candidateMiddle != null && elapsedMillis(candidateMiddle, fix) > 36_000) {
-            idleFallback();
-            previousFix = fix;
-        }
-    }
-
-    private void idleFallback() {
-        pauseTrack();
-        setStatus("Recording daily locations");
-        requestLocations(IDLE_INTERVAL_MS);
-    }
-
-    private static boolean tooFast(Location previous, Location fix) {
-        if (fix.hasSpeed() && fix.getSpeed() - (fix.hasSpeedAccuracy() ? fix.getSpeedAccuracyMetersPerSecond() : 0)
-                > MAX_WALK_SPEED) return true;
-        return previous != null
-                && (previous.distanceTo(fix) - previous.getAccuracy() - fix.getAccuracy()) * 1_000
-                / elapsedMillis(previous, fix) > MAX_WALK_SPEED;
+        checkpoint(before != session.state() || session.lastMovement() == time);
+        scheduleDeadline();
+        adjustSampling();
+        setStatus(switch (session.state()) {
+            case WALKING -> RECORDING;
+            case RESUMING -> "Checking for walking pace";
+            case PAUSED -> "Walk paused · waiting for movement";
+            default -> "Recording daily locations";
+        });
     }
 
     private static long elapsedMillis(Location fix) {
@@ -487,24 +395,56 @@ public final class WalkService extends Service implements LocationListener {
         return TrackStore.Point.fromDegrees(location.getLatitude(), location.getLongitude());
     }
 
-    private void onWalkingPause() {
-        finishCandidate();
+    private void checkpoint(boolean force) {
+        if (!session.active() || (!force && now() - checkpointTime < 180_000)) return;
+        try {
+            sessions.save(session);
+            checkpointTime = now();
+        } catch (IOException error) {
+            fail("Could not checkpoint the current walk", error);
+        }
+    }
+
+    private void scheduleDeadline() {
+        handler.removeCallbacks(finishAfterPause);
         if (stopped) return;
-        if (fallback) idleFallback();
-        else if (!usingTransport()) setStatus(classifiedWalking ? WAITING_FOR_LOCATION : "Recording daily locations");
+        long at = session.nextCheck();
+        if (probeUntil > now()) at = Math.min(at, probeUntil);
+        if (at == Long.MAX_VALUE) return;
+        handler.postDelayed(finishAfterPause, Math.max(1, at - now()));
+    }
+
+    private void onDeadline() {
+        if (stopped) return;
+        session.tick(now());
+        if (session.state() == WalkSession.State.FINALIZING) {
+            finishCandidate();
+            if (!stopped) setStatus("Recording daily locations");
+        } else {
+            if (session.state() == WalkSession.State.PAUSED) {
+                checkpoint(true);
+                setStatus("Walk paused · waiting for movement");
+            }
+            scheduleDeadline();
+        }
+        adjustSampling();
     }
 
     private void finishCandidate() {
         handler.removeCallbacks(finishAfterPause);
-        WalkCandidate finished = candidate;
-        candidate = null;
-        fallbackMoving = false;
-        lastPoint = null;
-        resumingAt = null;
-        reconnecting = false;
-        if (finished == null || !finished.qualifies()) return;
+        probeUntil = 0;
+        if (!session.active()) return;
         try {
-            store.save(finished);
+            session.finish();
+            sessions.save(session);
+            boolean qualified = session.candidate().qualifies();
+            if (qualified) {
+                store.save(session.candidate(), session.id(), session.visits());
+                store.recordBoundary(session.lastMovement() + 1);
+            }
+            sessions.clear();
+            session = new WalkSession(POLICY);
+            if (!qualified) return;
             CalendarExport.recordingRevision++;
             CalendarExport.schedule(this);
             savedWalkRevision++;
@@ -512,19 +452,8 @@ public final class WalkService extends Service implements LocationListener {
             LifeTimelineSync.requestCatalog(this);
             signalChange();
         } catch (IOException error) {
-            if (stopped) Log.w("LocationTracker", "Could not save the completed walk", error);
-            else fail("Could not save the walk. Check device storage", error);
+            fail("Could not save the walk. Check device storage", error);
         }
-    }
-
-    private void pauseTrack() {
-        reconnecting = candidate != null;
-        resumingAt = null;
-        if (!reconnecting) lastPoint = null;
-        fallbackMoving = false;
-        previousFix = null;
-        candidateStart = null;
-        candidateMiddle = null;
     }
 
     private Notification notification(String message) {
@@ -576,10 +505,19 @@ public final class WalkService extends Service implements LocationListener {
         if (!stopped) status = "Detection is off";
         stopped = true;
         enabled = false;
-        finishCandidate();
+        if (session != null) {
+            if (!isDetectionRequested(this)) finishCandidate();
+            else checkpoint(true);
+        }
         if (active == this) active = null;
         handler.removeCallbacksAndMessages(null);
-        if (locationManager != null) locationManager.removeUpdates(this);
+        if (locationManager != null) {
+            try {
+                locationManager.removeUpdates(this);
+            } catch (SecurityException revoked) {
+                Log.w("LocationTracker", "Location permission revoked during shutdown", revoked);
+            }
+        }
         if (transitions != null) {
             try {
                 ActivityRecognition.getClient(this).removeActivityTransitionUpdates(transitions);

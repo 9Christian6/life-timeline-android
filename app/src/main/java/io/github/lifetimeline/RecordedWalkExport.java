@@ -49,6 +49,12 @@ final class RecordedWalkExport {
                     zip.putNextEntry(new ZipEntry(walk.file().getName()));
                     Files.copy(walk.file().toPath(), zip);
                     zip.closeEntry();
+                    Path visits = walk.file().toPath().resolveSibling(walk.file().getName() + SessionFiles.SUFFIX);
+                    if (Files.isRegularFile(visits)) {
+                        zip.putNextEntry(new ZipEntry(visits.getFileName().toString()));
+                        Files.copy(visits, zip);
+                        zip.closeEntry();
+                    }
                 }
             }
             WalkMigration.makeUsbReadable(staging);

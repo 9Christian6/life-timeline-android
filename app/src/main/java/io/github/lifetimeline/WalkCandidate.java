@@ -1,5 +1,8 @@
 package io.github.lifetimeline;
 
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -50,8 +53,36 @@ final class WalkCandidate {
                 && distance >= MIN_DISTANCE_METERS && furthestFromStart >= MIN_EXCURSION_METERS;
     }
 
-    private boolean returned() {
+    boolean returned() {
         return qualifies() && distanceFromStart(lastPoint()) <= RETURN_RADIUS_METERS;
+    }
+
+    void write(DataOutput out) throws IOException {
+        out.writeLong(startMillis);
+        out.writeLong(lastElapsedMillis);
+        out.writeLong(activeMillis);
+        out.writeInt(samples.size());
+        for (var sample : samples) {
+            out.writeInt(sample.point().latitudeE5());
+            out.writeInt(sample.point().longitudeE5());
+            out.writeLong(sample.elapsedSeconds());
+        }
+    }
+
+    static WalkCandidate read(DataInput in) throws IOException {
+        long start = in.readLong(), last = in.readLong(), active = in.readLong();
+        int count = in.readInt();
+        if (count < 2 || count > 1_000_000) throw new IOException("Invalid sample count");
+        WalkCandidate result = null;
+        for (int i = 0; i < count; i++) {
+            var point = new TrackStore.Point(in.readInt(), in.readInt());
+            long seconds = in.readLong();
+            if (i == 0) result = new WalkCandidate(start, start, point);
+            else result.add(start + seconds * 1000, point, 0);
+        }
+        result.lastElapsedMillis = last;
+        result.activeMillis = active;
+        return result;
     }
 
     long startMillis() {

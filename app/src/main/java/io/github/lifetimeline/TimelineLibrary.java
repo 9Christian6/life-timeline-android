@@ -216,6 +216,34 @@ final class TimelineLibrary {
         }
     }
 
+    private Path desktopMirror;
+
+    private List<VisitTracker.Visit> visitsFor(Walk walk) throws IOException {
+        String name = walk.filename();
+        if (!TrackStore.validName(name)) return List.of();
+        String extra = name + SessionFiles.SUFFIX;
+        byte[] visits = null;
+        if (walk.member() == null) {
+            Path local = walk.file().resolveSibling(extra);
+            if (Files.isRegularFile(local)) {
+                try (var in = Files.newInputStream(local)) { visits = readSource(in); }
+            }
+        }
+        if (visits == null && desktopMirror != null) {
+            try (var zip = new ZipFile(desktopMirror.toFile())) {
+                String member = walk.member() == null ? "routes/" + name : walk.member();
+                var entry = zip.getEntry(member + SessionFiles.SUFFIX);
+                if (entry != null) {
+                    try (var in = zip.getInputStream(entry)) { visits = readSource(in); }
+                }
+            }
+        }
+        if (visits == null) return List.of();
+        try (var in = walk.open()) {
+            return SessionFiles.visits(name, readSource(in), visits);
+        }
+    }
+
     JSONObject walkDetail(Walk selected) {
         Map<String, Walk> choices = new LinkedHashMap<>();
         if (selected.route().dates().isEmpty()) {
@@ -227,6 +255,20 @@ final class TimelineLibrary {
         choices.putIfAbsent(selected.id(), selected);
         JSONObject detail = selected.json();
         try {
+            var stops = new JSONArray();
+            for (Walk part : selected.isOuting() ? selected.parts() : List.of(selected)) {
+                try {
+                    for (var visit : visitsFor(part)) {
+                        stops.put(object("session", part.filename(), "arrival", visit.arrival(),
+                                "departure", visit.departure(), "duration", visit.departure() - visit.arrival(),
+                                "lat", visit.center().latitude(), "lon", visit.center().longitude(),
+                                "accuracy", visit.accuracy(), "name", visit.name(), "description", visit.description()));
+                    }
+                } catch (IOException error) {
+                    detail.put("visitWarning", "Some visit details could not be verified.");
+                }
+            }
+            detail.put("visits", stops);
             detail.put("choices", new JSONArray(choices.values().stream().map(Walk::link).collect(java.util.stream.Collectors.toList())));
         } catch (JSONException invalid) {
             throw new IllegalArgumentException(invalid);
@@ -362,6 +404,7 @@ final class TimelineLibrary {
         if (desktop != null && Files.isRegularFile(desktop)) {
             try {
                 result.loadDesktop(desktop);
+                result.desktopMirror = desktop;
                 try {
                     result.writeMediaIndex(desktop.getParent());
                 } catch (IOException | RuntimeException error) {

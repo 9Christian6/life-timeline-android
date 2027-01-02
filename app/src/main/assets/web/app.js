@@ -1043,6 +1043,25 @@ async function showDetail() {
         calendar.onclick = () => AndroidTimeline.addWalkToCalendar(route.id);
         downloads.unshift(calendar);
       }
+      if (route.visits?.length) {
+        const places = element('details');
+        places.append(element('summary', 'Visited places (' + route.visits.length + ')'));
+        const list = element('ol');
+        const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        for (const stop of route.visits.sort((a, b) => a.arrival - b.arrival)) {
+          const coordinates = stop.lat.toFixed(5) + ', ' + stop.lon.toFixed(5);
+          const item = element('li');
+          const title = [stop.name, stop.description].filter(Boolean).join(' · ') || coordinates;
+          item.append(element('strong', title),
+            element('div', date.formatRange(new Date(stop.arrival), new Date(stop.departure))
+              + ' · ' + Math.round(stop.duration / 60000) + ' min'),
+            element('small', (title === coordinates ? '' : coordinates + ' · ') + '±' + Math.round(stop.accuracy) + ' m'));
+          list.append(item);
+        }
+        places.append(list);
+        downloads.unshift(places);
+      }
+      if (route.visitWarning) downloads.unshift(element('p', route.visitWarning));
       routeMap = renderWalkMap(content, [{ ...route, color: walkColor(0) }], downloads);
       return;
     }
