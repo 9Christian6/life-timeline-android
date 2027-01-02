@@ -365,7 +365,12 @@ export function attachCalendarSwipe(element, {
       // Read layout before cancelling FullCalendar's pending interaction.
       prepareDrag(gesture)
       const { finger } = gesture
-      finger.target.dispatchEvent(new TouchEvent('touchcancel', { changedTouches: [finger] }))
+      // A touch on the inert arriving week targets the pager itself. No
+      // FullCalendar handler started there. Cancelling it would instead
+      // invoke our own touchcancel listener and discard the new swipe.
+      if (finger.target !== element) {
+        finger.target.dispatchEvent(new TouchEvent('touchcancel', { changedTouches: [finger] }))
+      }
     }
     if (event.timeStamp - gesture.samples.at(-1).time >= 8) {
       gesture.samples.push({ x: event.clientX, time: event.timeStamp })
@@ -436,6 +441,14 @@ export function attachCalendarSwipe(element, {
 
   element.addEventListener('touchend', event => {
     if (gesture?.wheel) return
+    // A very fast follow-up can be coalesced entirely into touchend while
+    // FullCalendar updates the date. Give that last sample the same axis,
+    // editing and hold checks as a normal move.
+    const last = event.changedTouches[0]
+    if (gesture && !gesture.locked && !event.touches.length &&
+        last?.identifier === gesture.finger.identifier && Math.abs(last.clientX - gesture.x) >= 25) {
+      track({ clientX: last.clientX, clientY: last.clientY, timeStamp: event.timeStamp })
+    }
     const page = gesture
     gesture = undefined
     if (!page?.locked) {

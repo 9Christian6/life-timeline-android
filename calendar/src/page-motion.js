@@ -4,6 +4,12 @@ export function releaseVelocity(samples, x, time) {
   if (!recent.length || time - recent.at(-1).time > 80) return 0
   // Prefer recent motion, but average over several frames to absorb touch jitter.
   const first = recent.find(sample => time - sample.time >= 16 && time - sample.time <= 65) ?? recent[0]
+  // Chromium may report the last move again on lift. If that move
+  // was recent, include the preceding frame instead of measuring zero.
+  if (first.x === x && time - first.time <= 48) {
+    const prior = recent[recent.indexOf(first) - 1]
+    if (prior && first.time - prior.time >= 8) return (x - prior.x) / (time - prior.time)
+  }
   const dt = time - first.time
   return dt < 8 ? 0 : (x - first.x) / dt
 }

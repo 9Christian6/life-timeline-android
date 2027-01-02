@@ -66,3 +66,9 @@ test('week turns and returns follow the measured release curve', () => {
     assert.ok(settleMotion(returning, 8, 0, 400).duration < 150)
   }
 })
+
+test('a repeated final coordinate on lift retains motion for one delayed frame', () => {
+  const samples = [{ time: 100, x: 120 }, { time: 140, x: 80 }]
+  assert.equal(releaseVelocity(samples, 80, 180), -.5)
+  assert.equal(releaseVelocity(samples, 80, 200), 0)
+})

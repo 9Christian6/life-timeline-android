@@ -103,8 +103,11 @@ body {
 }
 #calendar .fc-event-mirror::after { display: none; }
 
-.calendar-pager { position: relative; }
+.calendar-pager { position: relative; touch-action: pan-y pinch-zoom; }
 .calendar-swiping, .calendar-pager:has(> .calendar-swipe-staged) { overflow: clip; }
+/* The outgoing grid can be replaced when a second finger-down commits
+   the turn. Keep the new touch sequence on the persistent pager. */
+.calendar-swiping > .fc-view-harness { pointer-events: none; }
 .calendar-swiping > .fc-view-harness, .calendar-swipe-visible { will-change: transform; }
 @media (pointer: coarse) {
   .calendar-pager > .fc-view-harness { will-change: transform; }

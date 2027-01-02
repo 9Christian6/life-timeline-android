@@ -29,14 +29,22 @@ function setup() {
     closest: selector => selector === '.fc-view-harness' ? grid : null,
     dispatchEvent() { cancellations++ },
   }
-  const pager = attachCalendarSwipe({
+  const element = {
+    closest: () => null,
+    querySelector: () => grid,
+    dispatchEvent() { listeners.touchcancel() },
     classList, onpointerrawupdate: null,
     addEventListener(name, fn) { listeners[name] = fn },
-  }, { navigate: direction => pages.push(direction), previewKey: () => null })
+  }
+  const pager = attachCalendarSwipe(element, { navigate: direction => pages.push(direction), previewKey: () => null })
   const finger = { clientX: 200, clientY: 200, target, identifier: 1 }
   return {
     pager, pages, animations, grid, cancellations: () => cancellations,
-    start() { listeners.touchstart({ target, touches: [finger], changedTouches: [finger], timeStamp: 0 }) },
+    start(onPreview = false) {
+      finger.target = onPreview ? element : target
+      listeners.pointerdown()
+      listeners.touchstart({ target: finger.target, touches: [finger], changedTouches: [finger], timeStamp: 0 })
+    },
     move(dx, timeStamp, dy = 0, type = 'pointerrawupdate') {
       listeners[type]({ pointerType: 'touch', isPrimary: true, clientX: 200 + dx, clientY: 200 + dy, timeStamp })
     },
@@ -108,4 +116,27 @@ test('wheel bursts page once and leave vertical scrolling alone', async () => {
   assert.equal(s.wheel(0, -100, true), true)
   await new Promise(resolve => setTimeout(resolve, 120))
   assert.deepEqual(s.pages, [1, -1])
+})
+
+test('swipes landing on the inert incoming week never cancel themselves', async () => {
+  const s = setup()
+  for (const dx of [-100, -100, -100, -100, 100, 100, 100, 100]) {
+    s.start(s.pages.length > 0)
+    s.move(dx, 80)
+    assert.equal(s.pager.isPaging(), true)
+    await s.end(dx, 110)
+  }
+  assert.deepEqual(s.pages, [1, 1, 1, 1, -1, -1, -1, -1])
+  assert.equal(s.cancellations(), 1)
+})
+
+test('follow-up flick coalesced into lift turns once while taps and holds do not', async () => {
+  const s = setup()
+  s.start(true)
+  await s.end(-100, 100)
+  s.start(true)
+  await s.end(2, 60)
+  s.start(true)
+  await s.end(100, 600)
+  assert.deepEqual(s.pages, [1])
 })
