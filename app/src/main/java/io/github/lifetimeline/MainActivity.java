@@ -75,11 +75,14 @@ public final class MainActivity extends Activity {
     private Path walks;
     private Path desktop;
     private FileTime desktopVersion;
+    private FileTime photoDaysVersion;
     private final Handler updates = new Handler(Looper.getMainLooper());
     private final Runnable checkDesktop = new Runnable() {
         @Override public void run() {
-            FileTime current = mirrorVersion();
-            if (!Objects.equals(current, desktopVersion)) {
+            FileTime current = modified(desktop);
+            FileTime dates = desktop == null ? null : modified(desktop.resolveSibling("desktop-photo-days.json"));
+            if (!Objects.equals(current, desktopVersion) || !Objects.equals(dates, photoDaysVersion)) {
+                photoDaysVersion = dates;
                 desktopVersion = current;
                 refresh();
             }
@@ -126,7 +129,8 @@ public final class MainActivity extends Activity {
         var external = getExternalFilesDir(null);
         calendarUsbSetup = new CalendarUsbSetup(external == null ? null : external.toPath());
         desktop = external == null ? null : external.toPath().resolve("desktop-library.zip");
-        desktopVersion = mirrorVersion();
+        desktopVersion = modified(desktop);
+        photoDaysVersion = desktop == null ? null : modified(desktop.resolveSibling("desktop-photo-days.json"));
         web = new WebView(this);
         walkControls = new WalkControls(this, worker,
                 () -> web.evaluateJavascript("window.updateWalkTracking?.()", null), this::refresh);
@@ -208,10 +212,10 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
-    private FileTime mirrorVersion() {
-        if (desktop == null) return null;
+    private FileTime modified(Path path) {
+        if (path == null) return null;
         try {
-            return Files.getLastModifiedTime(desktop);
+            return Files.getLastModifiedTime(path);
         } catch (IOException error) {
             return null;
         }

@@ -367,8 +367,7 @@ final class TimelineLibrary {
                 } catch (IOException | RuntimeException error) {
                     result.warnings.add("Could not prepare the photo index for desktop USB import.");
                 }
-                result.replaceWalkParts();
-                return result;
+                // The local journal remains a separate source after desktop pairing.
             } catch (IOException error) {
                 result.warnings.add("The desktop copy could not be read. Reconnect USB to sync it again.");
             }
@@ -376,7 +375,10 @@ final class TimelineLibrary {
 
         if (Files.isRegularFile(journal)) {
             try (InputStream input = Files.newInputStream(journal)) {
-                result.addJournal(readSource(input));
+                for (var entry : TrackFiles.journal(new String(readSource(input), StandardCharsets.UTF_8))) {
+                    var entries = result.day(entry.date()).journal;
+                    if (!entries.contains(entry.text())) entries.add(entry.text());
+                }
             } catch (IOException error) {
                 result.warnings.add("The imported journal could not be read.");
             }
@@ -590,6 +592,12 @@ final class TimelineLibrary {
 
     private void addRoute(Path file, String member, String filename, byte[] contents) {
         try {
+            if (member != null && member.startsWith("routes/Phone imports/")) {
+                Walk local = walks.get(routeId(filename));
+                if (local != null && local.member() == null) {
+                    if (java.util.Arrays.equals(contents, Files.readAllBytes(local.file()))) return;
+                }
+            }
             String key = TrackStore.validName(filename) ? "routes/" + filename : member == null ? filename : member;
             String id = routeId(key);
             if (walks.containsKey(id)) return;
