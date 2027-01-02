@@ -2,12 +2,12 @@ import { eventHoldMs } from './event-hold.js'
 import { releaseVelocity, settleMotion } from './page-motion.js'
 
 const EDGE_GUARD = 14
-const TOUCH_SLOP = 2.1
+const TAP_TOLERANCE = 2.1
 const AXIS_RATIO = 1.15
 const FLICK_SPEED = .32
 const VELOCITY_WINDOW = 100
 const VERTICAL_SLOP = 9
-const UNPREPARED_TRAVEL = 120
+const WHEEL_END_MS = 90
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
 function translate(x) {
@@ -223,10 +223,20 @@ export function attachCalendarSwipe(element, {
     }
   }
 
+  // A hint moves only the already composited live grid. Keep taps, long
+  // presses and native scrolling eligible until horizontal intent is clear.
+  function hint(page, dx) {
+    if (reducedMotion.matches || page.hint === dx) return
+    page.hint = dx
+    if (dx) page.grid.style.transform = translate(dx)
+    else page.grid.style.removeProperty('transform')
+  }
+
   function cancel() {
     const page = gesture
     gesture = undefined
     if (!page?.locked) {
+      if (page?.hint) hint(page, 0)
       schedulePreviews()
       return
     }
@@ -239,7 +249,37 @@ export function attachCalendarSwipe(element, {
     interrupt?.()
   }
 
-  element.addEventListener('pointerdown', () => interrupt?.(), { capture: true, passive: true })
+  // Trackpad horizontal scrolling and Shift+mouse wheel. Treat a momentum
+  // burst as one drag, leaving vertical wheels and browser zoom alone.
+  let wheelTimer
+  element.addEventListener('wheel', event => {
+    if (event.ctrlKey || event.buttons || !event.cancelable || !canPage()
+        || settling || (gesture && !gesture.wheel)) return
+    const grid = event.target.closest('.fc-view-harness')
+    const delta = event.deltaX || (event.shiftKey && event.deltaY)
+    if (!grid || !delta || (!event.shiftKey && Math.abs(delta) < Math.abs(event.deltaY) * AXIS_RATIO)) return
+    event.preventDefault()
+    if (!gesture) {
+      gesture = { wheel: true, locked: true, grid, surface: grid, previews: [], offset: 0, distance: 0 }
+      prepareDrag(gesture)
+    }
+    const page = gesture
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? page.width : 1
+    page.distance -= delta * unit
+    dragTo(page, page.distance)
+    clearTimeout(wheelTimer)
+    wheelTimer = setTimeout(() => {
+      if (gesture !== page) return
+      gesture = undefined
+      settling = true
+      finish(page, Math.abs(page.distance) >= Math.min(76, page.width * .22) ? -Math.sign(page.distance) : 0)
+    }, WHEEL_END_MS)
+  }, { passive: false })
+
+  element.addEventListener('pointerdown', () => {
+    if (gesture?.wheel) cancel()
+    interrupt?.()
+  }, { capture: true, passive: true })
   element.addEventListener('touchstart', event => {
     interrupt?.()
     if (gesture) cancel()
@@ -257,7 +297,7 @@ export function attachCalendarSwipe(element, {
 
   // WebView delivers pointer moves before the touch scroll threshold is crossed.
   function track(event) {
-    if (!gesture || event.timeStamp < gesture.lastMove) return
+    if (!gesture || gesture.wheel || event.timeStamp < gesture.lastMove) return
     if (gesture.lastX === event.clientX && gesture.lastY === event.clientY) return
     gesture.lastMove = event.timeStamp
     gesture.lastX = event.clientX
@@ -273,41 +313,61 @@ export function attachCalendarSwipe(element, {
         cancel()
         return
       }
-      if (Math.abs(dx) < TOUCH_SLOP || Math.abs(dx) < Math.abs(dy) * AXIS_RATIO) return
-      // An existing long press belongs to FullCalendar's selection or event editing.
       if (event.timeStamp - gesture.time >= (gesture.onEvent ? eventLongPressDelay : 500)) {
         cancel()
         return
       }
+      if (!dx || Math.abs(dx) < Math.abs(dy) * AXIS_RATIO) {
+        if (gesture.hint) hint(gesture, 0)
+        return
+      }
+      if (Math.abs(dx) < TAP_TOLERANCE) {
+        hint(gesture, dx)
+        return
+      }
       gesture.locked = true
-      // Hand the gesture off from FullCalendar's pending tap or long press.
+      // Read layout before cancelling FullCalendar's pending interaction.
+      prepareDrag(gesture)
       const { finger } = gesture
       finger.target.dispatchEvent(new TouchEvent('touchcancel', { changedTouches: [finger] }))
-      gesture.width = gesture.grid.clientWidth
-      gesture.scroll = calendarScrollers(gesture.grid).map(scroller => scroller.scrollTop)
-      if (!reducedMotion.matches) {
-        gesture.previews = [-1, 1].map(side => [side, previewFor(side)]).filter(([, host]) => host)
-        for (const [, host] of gesture.previews) {
-          calendarScrollers(host).forEach((scroller, i) => {
-            const top = gesture.scroll[i] ?? 0
-            if (scroller.scrollTop !== top) scroller.scrollTop = top
-          })
-        }
-        for (const [, host] of gesture.previews) host.classList.add('calendar-swipe-visible')
-        element.classList.add('calendar-swiping')
-        gesture.moving = true
-      }
     }
     if (event.timeStamp - gesture.samples.at(-1).time >= 8) {
       gesture.samples.push({ x: event.clientX, time: event.timeStamp })
       while (gesture.samples.length > 1 && event.timeStamp - gesture.samples[0].time > VELOCITY_WINDOW) gesture.samples.shift()
     }
-    // Start tracking the finger even before the neighboring page is ready.
-    const available = gesture.previews.some(([side]) => side === -Math.sign(dx))
-    gesture.offset = available
-      ? Math.max(-gesture.width, Math.min(dx, gesture.width))
-      : dx / (1 + Math.abs(dx) / UNPREPARED_TRAVEL)
-    if (gesture.moving) move(gesture)
+    dragTo(gesture, dx)
+  }
+
+  function prepareDrag(page) {
+    page.width = page.grid.clientWidth
+    page.scroll = calendarScrollers(page.grid).map(scroller => scroller.scrollTop)
+    page.moving = !reducedMotion.matches
+  }
+
+  function dragTo(page, dx) {
+    if (!page.moving) return
+    const direction = -Math.sign(dx)
+    // Align only the exposed neighbor, once per direction. Never render a
+    // calendar, measure layout or recompute dates on subsequent samples.
+    if (direction && page.side !== direction) {
+      page.side = direction
+      if (!page.previews.some(([side]) => side === direction)) {
+        const host = previewFor(direction)
+        if (host) {
+          const scrollers = calendarScrollers(host)
+          const positions = scrollers.map(scroller => scroller.scrollTop)
+          scrollers.forEach((scroller, i) => {
+            const top = page.scroll[i] ?? 0
+            if (positions[i] !== top) scroller.scrollTop = top
+          })
+          page.previews.push([direction, host])
+          host.classList.add('calendar-swipe-visible')
+        }
+      }
+      element.classList.add('calendar-swiping')
+    }
+    page.offset = Math.max(-page.width, Math.min(dx, page.width))
+    move(page)
   }
 
   // WebView can deliver raw samples before its frame-aligned pointermove.
@@ -320,7 +380,7 @@ export function attachCalendarSwipe(element, {
   element.addEventListener('pointermove', pointerMotion, motionOptions)
 
   element.addEventListener('touchmove', event => {
-    if (!gesture) return
+    if (!gesture || gesture.wheel) return
     if (event.touches.length !== 1 || event.touches[0].identifier !== gesture.finger.identifier) {
       cancel()
       return
@@ -338,9 +398,11 @@ export function attachCalendarSwipe(element, {
   element.addEventListener('touchcancel', cancel, { passive: true })
 
   element.addEventListener('touchend', event => {
+    if (gesture?.wheel) return
     const page = gesture
     gesture = undefined
     if (!page?.locked) {
+      if (page?.hint) hint(page, 0)
       schedulePreviews()
       return
     }
@@ -357,10 +419,7 @@ export function attachCalendarSwipe(element, {
     settling = true
     if (event.cancelable) event.preventDefault()
     // WebView can coalesce the last few touch moves into the lift event.
-    if (page.moving && direction && page.previews.some(([side]) => side === direction)) {
-      page.offset = -direction * Math.min(page.width, Math.abs(dx))
-      move(page)
-    }
+    if (page.moving && direction) dragTo(page, dx)
     // Finish FullCalendar's touch handlers before swapping out the view.
     queueMicrotask(() => finish(page, direction))
   }, { capture: true })
